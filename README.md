@@ -75,7 +75,9 @@ B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(o
 | `AGENT_SEND_MODE` | `direct` — дать агенту `send_message` без подтверждения |
 | `LISTEN_ADDR` | по умолчанию `127.0.0.1:3000` |
 | `API_TOKEN` | **обязателен**, 16+ символов (`openssl rand -hex 24`): все запросы, кроме `/healthz`, — с `Authorization: Bearer <token>` |
+| `API_TOKEN_FILE` | файл с токеном, если `API_TOKEN` не задан; по умолчанию `~/.config/b24bridge/token` (его же читают `b24bridge mcp` и плагин для Orca) |
 | `API_ALLOWED_HOSTS` | доп. значения заголовка `Host` кроме localhost, например адрес туннеля |
+| `TASKS_POLL` | период опроса задач для событий `task.*`, по умолчанию `2m` |
 | `LOG_LEVEL` | `debug` — логировать и пропущенные служебные команды |
 
 ## Вебхук
@@ -159,8 +161,16 @@ B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(o
 ### MCP
 
 `http://127.0.0.1:3077/mcp` (streamable HTTP, тот же `API_TOKEN`). Инструменты:
-`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `task_get`, `propose_reply`, `drafts_list`, `mark_read`;
+`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `propose_reply`, `drafts_list`, `mark_read`;
 `send_message` — только при `AGENT_SEND_MODE=direct`.
+
+Агентам, которые запускают MCP-серверы как команду, подойдёт `b24bridge mcp`: это stdio-прокси к
+`/mcp` запущенного моста. Токен он берёт из `API_TOKEN` или файла токена, адрес — из `B24BRIDGE_URL`
+(по умолчанию `http://127.0.0.1:3000`):
+
+```json
+{ "mcpServers": { "bitrix24": { "command": "b24bridge", "args": ["mcp"] } } }
+```
 
 - `chat_history` читает любой доступный вам диалог, не только из inbox: последние `limit`
   сообщений (до 200), дальше назад — с `before_id` = `next_before_id`, пока `has_more`.
@@ -212,7 +222,27 @@ B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(o
 | GET | `/inbox?status=new\|done\|all&limit=` | элементы inbox |
 | POST | `/inbox/done` | `{"ids":[1,2]}` |
 | GET / POST | `/drafts` | список / `{"dialog_id","text","inbox_id"}` — черновик на подтверждение |
+| GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель; `roles` — `responsible,accomplice,auditor,creator` |
+| GET | `/task/{id}` | одна задача; `description_text` — описание без BB-кодов |
+| GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
 | — | `/mcp` | MCP для агентов |
+
+### События задач
+
+Сервис следит за задачами, где вы ответственный или соисполнитель, и шлёт в `/events`
+(и на вебхук, если событие есть в `WEBHOOK_EVENTS`):
+
+| Событие | Когда |
+|---|---|
+| `task.created` | появилась активная задача (вам поручили, добавили соисполнителем) |
+| `task.updated` | изменились статус, срок, название, ответственный, соисполнители, приоритет или описание; список — в `fields`. `fields: ["activity"]` — в задаче что-то произошло (обычно комментарий), а push об этом не сообщил, например пока был отключён |
+| `task.closed` | задача ушла из активных: завершена, отклонена или отложена (смотрите `status`) |
+| `task.comment` | кто-то написал в чате задачи; текст — в `comment` |
+
+Два источника: сообщения в чатах задач (push мессенджера, сразу, с паузой 3 с на пачку)
+и опрос `tasks.task.list` по `ACTIVITY_DATE` раз в `TASKS_POLL`, который ловит остальное.
+Каждое событие несёт задачу целиком, `status` словом и `url`. У событий в потоке растущий
+`id`: если клиент видит пропуск, ему стоит перечитать `/tasks`.
 
 ## Устройство
 

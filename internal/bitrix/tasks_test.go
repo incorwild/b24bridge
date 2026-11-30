@@ -1,0 +1,31 @@
+package bitrix
+
+import (
+	"encoding/json"
+	"testing"
+)
+
+// Shapes from tasks.task.list on a cloud portal: a task without a group has
+// "group": [] (an empty PHP array), one with a group has an object.
+func TestTaskJSONFromPortal(t *testing.T) {
+	var out struct {
+		Tasks []Task `json:"tasks"`
+	}
+	raw := `{"tasks":[
+		{"id":"1","title":"a","status":"2","responsibleId":"54","accomplices":[],"group":[],"creator":{"id":"20","name":"Анна","link":"/u/20/","icon":"/i.png"},"responsible":[]},
+		{"id":"2","title":"b","status":"3","responsibleId":"54","accomplices":["7"],"group":{"id":"30","name":"Сайт","opened":true},"creator":null}
+	]}`
+	if err := json.Unmarshal([]byte(raw), &out); err != nil {
+		t.Fatal(err)
+	}
+	a, b := out.Tasks[0], out.Tasks[1]
+	if a.Group == nil || a.Group.Name != "" || a.Creator.Name != "Анна" || a.Responsible.Name != "" {
+		t.Fatalf("task 1: %+v %+v %+v", a.Group, a.Creator, a.Responsible)
+	}
+	if b.Group.Name != "Сайт" || b.Group.ID.Int() != 30 || b.Creator != nil {
+		t.Fatalf("task 2: %+v %+v", b.Group, b.Creator)
+	}
+	if err := json.Unmarshal([]byte(`{"tasks":[{"id":"3","group":{"id":5,"name":7}}]}`), &out); err == nil {
+		t.Fatal("a malformed object must still fail")
+	}
+}

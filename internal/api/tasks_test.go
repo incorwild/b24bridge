@@ -1,0 +1,121 @@
+package api
+
+import (
+	"bufio"
+	"net/http"
+	"net/http/httptest"
+	"strings"
+	"testing"
+	"time"
+)
+
+func TestTasksList(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.do(t, "GET", "/tasks?limit=52&roles=responsible,auditor", "")
+	if code != 200 {
+		t.Fatalf("%d %v", code, out)
+	}
+	ts := out["tasks"].([]any)
+	if len(ts) != 52 {
+		t.Fatalf("got %d tasks, want 52 (two pages, capped)", len(ts))
+	}
+	first := ts[0].(map[string]any)
+	if first["status_name"] != "in_progress" || first["my_role"] != "responsible" ||
+		first["description_text"] != "x @Ann" || !strings.HasSuffix(first["url"].(string), "/company/personal/user/54/tasks/task/view/1/") {
+		t.Fatalf("task view %v", first)
+	}
+	e.port.mu.Lock()
+	f := e.port.taskForms[0]
+	e.port.mu.Unlock()
+	if f["filter[::SUBFILTER-ROLES][RESPONSIBLE_ID]"][0] != "54" || f["filter[::SUBFILTER-ROLES][AUDITOR]"][0] != "54" ||
+		f["filter[<REAL_STATUS]"][0] != "5" || f["filter[::SUBFILTER-ROLES][ACCOMPLICE]"] != nil {
+		t.Fatalf("filter %v", f)
+	}
+
+	if code, _ := e.do(t, "GET", "/tasks?roles=boss", ""); code != 400 {
+		t.Fatalf("unknown role: %d", code)
+	}
+	if code, _ := e.do(t, "GET", "/tasks?since=yesterday", ""); code != 400 {
+		t.Fatalf("bad since: %d", code)
+	}
+	e.port.mu.Lock()
+	e.port.taskForms = nil
+	e.port.mu.Unlock()
+	if code, _ := e.do(t, "GET", "/tasks?status=all&since=2026-11-30T10:00:00Z", ""); code != 200 {
+		t.Fatal(code)
+	}
+	e.port.mu.Lock()
+	f = e.port.taskForms[0]
+	e.port.mu.Unlock()
+	if f["filter[<REAL_STATUS]"] != nil || f["filter[>ACTIVITY_DATE]"][0] != "2026-11-30T10:00:00Z" {
+		t.Fatalf("filter %v", f)
+	}
+}
+
+func TestTaskGet(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.do(t, "GET", "/task/12", "")
+	if code != 200 || out["title"] != "Fix" || out["status_name"] != "completed" || out["my_role"] != "accomplice" ||
+		out["description_text"] != "line one" || out["deadline"] != "2026-12-01T18:00:00+03:00" {
+		t.Fatalf("%d %v", code, out)
+	}
+	if code, _ := e.do(t, "GET", "/task/404", ""); code != 502 {
+		t.Fatalf("missing task: %d", code)
+	}
+	if code, _ := e.do(t, "GET", "/task/abc", ""); code != 400 {
+		t.Fatalf("bad id: %d", code)
+	}
+}
+
+func TestEventsStream(t *testing.T) {
+	e := newEnv(t)
+	hub := NewHub()
+	srv := httptest.NewServer((&Server{B24: e.b24, Token: token, Events: hub}).Handler())
+	defer srv.Close()
+
+	req, _ := http.NewRequestWithContext(t.Context(), "GET", srv.URL+"/events?types=task.*,session.restored", nil)
+	req.Header.Set("Authorization", "Bearer "+token)
+	resp, err := http.DefaultClient.Do(req)
+	if err != nil {
+		t.Fatal(err)
+	}
+	defer resp.Body.Close()
+	if resp.StatusCode != 200 || resp.Header.Get("Content-Type") != "text/event-stream" {
+		t.Fatalf("%d %s", resp.StatusCode, resp.Header.Get("Content-Type"))
+	}
+	rd := bufio.NewReader(resp.Body)
+	if l, _ := rd.ReadString('\n'); l != ": connected\n" {
+		t.Fatalf("first line %q", l)
+	}
+	_, _ = rd.ReadString('\n')
+
+	hub.Publish("inbox.new", map[string]int{"id": 1}) // filtered out
+	hub.Publish("task.updated", map[string]int{"task_id": 5})
+	var lines []string
+	done := make(chan struct{})
+	go func() {
+		for i := 0; i < 3; i++ {
+			l, err := rd.ReadString('\n')
+			if err != nil {
+				break
+			}
+			lines = append(lines, strings.TrimSpace(l))
+		}
+		close(done)
+	}()
+	select {
+	case <-done:
+	case <-time.After(2 * time.Second):
+		t.Fatal("no event")
+	}
+	if want := []string{"id: 2", "event: task.updated", `data: {"task_id":5}`}; strings.Join(lines, "|") != strings.Join(want, "|") {
+		t.Fatalf("got %q", lines)
+	}
+
+	// Without the token the stream is refused.
+	r2, _ := http.Get(srv.URL + "/events")
+	if r2.StatusCode != 401 {
+		t.Fatalf("no token: %d", r2.StatusCode)
+	}
+	r2.Body.Close()
+}

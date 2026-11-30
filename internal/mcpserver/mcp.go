@@ -57,8 +57,15 @@ func Handler(d Deps) http.Handler {
 		mcp.WithBoolean("unread_only", mcp.Description("only chats with unread messages")),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.chatsList)
+	s.AddTool(mcp.NewTool("tasks_list",
+		mcp.WithDescription("The user's Bitrix24 tasks, most recent activity first: id, title, status, deadline, people, url. By default the active tasks where the user is responsible or accomplice."),
+		mcp.WithString("roles", mcp.Description("comma-separated: responsible, accomplice, auditor, creator; empty = responsible,accomplice")),
+		mcp.WithBoolean("include_closed", mcp.Description("also list completed and declined tasks")),
+		mcp.WithNumber("limit", mcp.Description("default 30, at most 200")),
+		mcp.WithReadOnlyHintAnnotation(true),
+	), h.tasksList)
 	s.AddTool(mcp.NewTool("task_get",
-		mcp.WithDescription("Task title, status, responsible and accomplices."),
+		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices and url. Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
 		mcp.WithNumber("task_id", mcp.Required()),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
@@ -308,14 +315,47 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 	if id <= 0 {
 		return errResult(fmt.Errorf("task_id is required"))
 	}
-	t, err := h.d.B24.TaskGet(ctx, int64(id))
+	t, err := h.d.B24.TaskDetail(ctx, int64(id))
 	if err != nil {
 		return errResult(err)
 	}
 	return mcp.NewToolResultStructured(map[string]any{
-		"task": t, "my_role": t.Role(h.d.B24.UserID()),
-		"url": fmt.Sprintf("%s/company/personal/user/%d/tasks/task/view/%d/", h.d.B24.Portal(), h.d.B24.UserID(), id),
+		"task": t, "my_role": t.Role(h.d.B24.UserID()), "status_name": bitrix.StatusName(t.Status.Int()),
+		"description_text": inbox.PlainText(t.Description),
+		"url":              h.d.B24.TaskURL(h.d.B24.UserID(), int64(id)),
 	}, t.Title), nil
+}
+
+func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	f := bitrix.TaskFilter{UserID: h.d.B24.UserID(), ActiveOnly: !r.GetBool("include_closed", false), Limit: r.GetInt("limit", 30)}
+	if f.Limit > 200 {
+		f.Limit = 200
+	}
+	for _, p := range strings.Split(r.GetString("roles", ""), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			f.Roles = append(f.Roles, p)
+		}
+	}
+	ts, err := h.d.B24.ListTasks(ctx, f)
+	if err != nil {
+		return errResult(err)
+	}
+	out := make([]map[string]any, 0, len(ts))
+	for _, t := range ts {
+		row := map[string]any{
+			"id": t.ID.Int(), "title": t.Title, "status": bitrix.StatusName(t.Status.Int()),
+			"deadline": t.Deadline, "my_role": t.Role(h.d.B24.UserID()), "chat_id": t.ChatID.Int(),
+			"activity_date": t.ActivityDate, "url": h.d.B24.TaskURL(h.d.B24.UserID(), t.ID.Int()),
+		}
+		if t.Responsible != nil {
+			row["responsible"] = t.Responsible.Name
+		}
+		if t.Creator != nil {
+			row["creator"] = t.Creator.Name
+		}
+		out = append(out, row)
+	}
+	return mcp.NewToolResultStructured(map[string]any{"tasks": out, "count": len(out)}, fmt.Sprintf("%d task(s)", len(out))), nil
 }
 
 func (h *handlers) proposeReply(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
