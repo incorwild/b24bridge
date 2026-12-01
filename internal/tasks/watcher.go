@@ -10,6 +10,7 @@ package tasks
 
 import (
 	"context"
+	"errors"
 	"log/slog"
 	"slices"
 	"strconv"
@@ -32,11 +33,8 @@ const (
 
 // Change is one thing that happened to a task.
 type Change struct {
-	Kind string      `json:"kind"`
-	Task bitrix.Task `json:"task"`
-	// Status is the task status as a word (pending, in_progress, ...).
-	Status string `json:"status"`
-	URL    string `json:"url"`
+	Kind string `json:"kind"`
+	Task View   `json:"task"`
 	// Fields lists what changed for "updated": status, deadline, title,
 	// responsible, accomplices, priority, description. "activity" alone
 	// means something happened (usually a comment) that the push did not
@@ -104,13 +102,43 @@ func snap(t bitrix.Task) snapshot {
 	}
 	return snapshot{
 		status:      string(t.Status),
-		deadline:    t.Deadline,
+		deadline:    normTime(t.Deadline),
 		title:       t.Title,
 		responsible: string(t.ResponsibleID),
 		accomplices: joinSorted(acc),
 		priority:    string(t.Priority),
-		description: t.Description,
-		activity:    t.ActivityDate,
+		description: normText(t.Description),
+		activity:    normTime(t.ActivityDate),
+	}
+}
+
+// normTime makes the same instant compare equal however the portal wrote it
+// (tasks.task.list and tasks.task.get may differ in zone or format); text
+// that is not RFC 3339 stays as is.
+func normTime(s string) string {
+	if t, err := time.Parse(time.RFC3339, s); err == nil {
+		return t.UTC().Format(time.RFC3339)
+	}
+	return s
+}
+
+func normText(s string) string {
+	return strings.TrimSpace(strings.ReplaceAll(s, "\r\n", "\n"))
+}
+
+// maxKnown bounds the snapshot map: past it, snapshots of tasks that are not
+// on the work list are dropped (they are re-learned if the task comes back).
+const maxKnown = 5000
+
+// pruneLocked drops inactive snapshots when the map grew too large.
+func (w *Watcher) pruneLocked(keep int64) {
+	if len(w.known) <= maxKnown {
+		return
+	}
+	for id, sn := range w.known {
+		if id != keep && !activeStatus(sn.status) {
+			delete(w.known, id)
+		}
 	}
 }
 
@@ -155,15 +183,21 @@ func (w *Watcher) init() {
 	}
 }
 
+// seedLimit is how many active tasks Seed loads.
+const seedLimit = 500
+
 // Seed loads the current active tasks without reporting them, so the first
 // poll does not announce every task as new.
 func (w *Watcher) Seed(ctx context.Context) error {
 	w.mu.Lock()
 	w.init()
 	w.mu.Unlock()
-	ts, err := w.API.ListTasks(ctx, bitrix.TaskFilter{UserID: w.Me(), ActiveOnly: true, Limit: 500})
+	ts, err := w.API.ListTasks(ctx, bitrix.TaskFilter{UserID: w.Me(), ActiveOnly: true, Limit: seedLimit})
 	if err != nil {
 		return err
+	}
+	if len(ts) >= seedLimit {
+		w.Log.Warn("tasks: more active tasks than the seed limit; the rest will be reported as new when they get activity", "limit", seedLimit)
 	}
 	w.mu.Lock()
 	defer w.mu.Unlock()
@@ -271,8 +305,13 @@ func (w *Watcher) Run(ctx context.Context) {
 	}
 }
 
+// allRoles makes the poll see tasks that were handed over to someone else
+// (the user is only the creator or an auditor now); observe ignores them
+// unless they are already known.
+var allRoles = []string{"responsible", "accomplice", "auditor", "creator"}
+
 func (w *Watcher) pollSince(ctx context.Context, since time.Time) error {
-	ts, err := w.API.ListTasks(ctx, bitrix.TaskFilter{UserID: w.Me(), ActivitySince: since, Limit: 200})
+	ts, err := w.API.ListTasks(ctx, bitrix.TaskFilter{UserID: w.Me(), Roles: allRoles, ActivitySince: since, Limit: 200})
 	if err != nil {
 		return err
 	}
@@ -286,6 +325,9 @@ func (w *Watcher) pollSince(ctx context.Context, since time.Time) error {
 // any. quiet: only the account wrote, so new activity alone is not news.
 func (w *Watcher) check(ctx context.Context, id int64, c *Comment, quiet bool) error {
 	t, err := w.API.TaskDetail(ctx, id)
+	if errors.Is(err, bitrix.ErrTaskNotFound) {
+		return nil // deleted, or not visible to the account any more
+	}
 	if err != nil {
 		return err
 	}
@@ -313,9 +355,10 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 	w.mu.Lock()
 	prev, seen := w.known[id]
 	w.known[id] = now
+	w.pruneLocked(id)
 	w.mu.Unlock()
 
-	base := Change{Task: t, Status: bitrix.StatusName(t.Status.Int()), URL: w.API.TaskURL(w.Me(), id)}
+	base := Change{Task: ViewOf(t, w.Me(), w.API.TaskURL(w.Me(), id))}
 	emit := func(kind string, fields []string, c *Comment) {
 		ch := base
 		ch.Kind, ch.Fields, ch.Comment = kind, fields, c
@@ -325,8 +368,8 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 	}
 	switch {
 	case !seen:
-		if !t.Active() {
-			return // a closed or deferred task touched: not new work
+		if !t.Active() || t.Role(w.Me()) == "" {
+			return // closed or deferred, or a task the user only creates or audits: not new work
 		}
 		emit(KindCreated, nil, nil)
 	default:

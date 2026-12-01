@@ -3,6 +3,7 @@ package bitrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"net/url"
 	"strconv"
@@ -139,6 +140,23 @@ func (t Task) Role(userID int64) string {
 	return ""
 }
 
+// MyRole is Role with the fallbacks "creator" and "auditor" for tasks the
+// user does not work on. Needs CreatedBy and Auditors (TaskDetail, ListTasks).
+func (t Task) MyRole(userID int64) string {
+	if r := t.Role(userID); r != "" {
+		return r
+	}
+	if t.CreatedBy.Int() == userID {
+		return "creator"
+	}
+	for _, a := range t.Auditors {
+		if a.Int() == userID {
+			return "auditor"
+		}
+	}
+	return ""
+}
+
 var taskSelect = []string{"ID", "TITLE", "RESPONSIBLE_ID", "ACCOMPLICES", "CHAT_ID", "STATUS", "ACTIVITY_DATE"}
 
 func addSelect(v url.Values) {
@@ -150,11 +168,29 @@ func addSelect(v url.Values) {
 func (c *Client) TaskGet(ctx context.Context, taskID int64) (Task, error) {
 	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
 	addSelect(v)
-	var out struct {
-		Task Task `json:"task"`
+	return c.taskCall(ctx, "tasks.task.get", v)
+}
+
+// ErrTaskNotFound: the portal has no such task for this account. It answers
+// with an empty array in place of the task object, not with an error.
+var ErrTaskNotFound = errors.New("task not found or not visible to this account")
+
+// taskCall decodes result.task of tasks.task.get; anything but an object
+// there means ErrTaskNotFound.
+func (c *Client) taskCall(ctx context.Context, method string, v url.Values) (Task, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, method, v, &raw); err != nil {
+		return Task{}, err
 	}
-	err := c.Call(ctx, "tasks.task.get", v, &out)
-	return out.Task, err
+	var out struct {
+		Task json.RawMessage `json:"task"`
+	}
+	if !isObject(raw) || json.Unmarshal(raw, &out) != nil || !isObject(out.Task) {
+		return Task{}, ErrTaskNotFound
+	}
+	var t Task
+	err := json.Unmarshal(out.Task, &t)
+	return t, err
 }
 
 // MyActiveTasks lists tasks where userID is responsible or accomplice and
@@ -190,12 +226,11 @@ func addDetailSelect(v url.Values) {
 func (c *Client) TaskDetail(ctx context.Context, taskID int64) (Task, error) {
 	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
 	addDetailSelect(v)
-	var out struct {
-		Task Task `json:"task"`
-	}
-	err := c.Call(ctx, "tasks.task.get", v, &out)
-	return out.Task, err
+	return c.taskCall(ctx, "tasks.task.get", v)
 }
+
+// ErrUnknownRole is returned by ListTasks for a role it does not know.
+var ErrUnknownRole = errors.New("unknown task role")
 
 // TaskFilter selects tasks for ListTasks. Roles are OR-ed together; the
 // other fields narrow the result.
@@ -238,7 +273,7 @@ func (c *Client) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	for _, r := range roles {
 		field, ok := roleFields[r]
 		if !ok {
-			return nil, fmt.Errorf("unknown task role %q", r)
+			return nil, fmt.Errorf("%w %q", ErrUnknownRole, r)
 		}
 		base.Set("filter[::SUBFILTER-ROLES]["+field+"]", uid)
 	}

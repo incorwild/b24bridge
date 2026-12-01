@@ -91,7 +91,11 @@ func newPortal(t *testing.T) *portal {
 			}
 			fmt.Fprintf(w, `{"result":{"tasks":[%s]}%s,"total":53}`, strings.Join(items, ","), next)
 		case "tasks.task.get":
-			if f.Get("taskId") == "404" {
+			switch f.Get("taskId") {
+			case "404": // the portal's answer for a task that does not exist
+				fmt.Fprint(w, `{"result":{"task":[]}}`)
+				return
+			case "405":
 				w.WriteHeader(400)
 				fmt.Fprint(w, `{"error":"ERROR_CORE","error_description":"no task"}`)
 				return

@@ -192,7 +192,7 @@ func main() {
 		},
 		Emit: func(c tasks.Change) {
 			name := "task." + c.Kind
-			log.Info("task", "event", name, "task_id", c.Task.ID.Int(), "fields", c.Fields)
+			log.Info("task", "event", name, "task_id", c.Task.ID, "fields", c.Fields)
 			hub.Publish(name, c)
 			wh.Enqueue(name, false, map[string]any{
 				"event": name, "timestamp": time.Now().UTC(), "portal": b24.Host(),
@@ -200,10 +200,14 @@ func main() {
 			})
 		},
 	}
-	if err := watcher.Seed(ctx); err != nil {
-		log.Warn("tasks: seed (new tasks found before the first poll will be reported as new)", "err", err)
-	}
-	go watcher.Run(ctx)
+	go func() {
+		// Seeded in the background: it pages the portal and must not delay
+		// startup. Chat messages that arrive meanwhile wait in the queue.
+		if err := watcher.Seed(ctx); err != nil {
+			log.Warn("tasks: seed (new tasks found before the first poll will be reported as new)", "err", err)
+		}
+		watcher.Run(ctx)
+	}()
 
 	skipSystemWebhooks := os.Getenv("WEBHOOK_INCLUDE_SYSTEM") != "true"
 	listener := &bitrix.Listener{

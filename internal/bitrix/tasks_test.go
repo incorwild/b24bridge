@@ -1,7 +1,12 @@
 package bitrix
 
 import (
+	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
+	"net/http"
+	"net/http/httptest"
 	"testing"
 )
 
@@ -27,5 +32,41 @@ func TestTaskJSONFromPortal(t *testing.T) {
 	}
 	if err := json.Unmarshal([]byte(`{"tasks":[{"id":"3","group":{"id":5,"name":7}}]}`), &out); err == nil {
 		t.Fatal("a malformed object must still fail")
+	}
+}
+
+func TestMyRole(t *testing.T) {
+	task := Task{ResponsibleID: "5", Accomplices: []ID{"6"}, CreatedBy: "7", Auditors: []ID{"8"}}
+	for id, want := range map[int64]string{5: "responsible", 6: "accomplice", 7: "creator", 8: "auditor", 9: ""} {
+		if got := task.MyRole(id); got != want {
+			t.Errorf("user %d: %q, want %q", id, got, want)
+		}
+	}
+	if task.Role(7) != "" {
+		t.Error("Role must keep meaning 'works on it'")
+	}
+}
+
+func TestListTasksUnknownRole(t *testing.T) {
+	_, err := (&Client{}).ListTasks(context.Background(), TaskFilter{Roles: []string{"boss"}})
+	if !errors.Is(err, ErrUnknownRole) {
+		t.Fatalf("got %v", err)
+	}
+}
+
+func TestTaskCallNotFound(t *testing.T) {
+	for _, body := range []string{`{"result":{"task":[]}}`, `{"result":[]}`, `{"result":{"task":null}}`} {
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+			fmt.Fprint(w, body)
+		}))
+		c, err := New(Options{Portal: srv.URL, Cookie: "PHPSESSID=x; BITRIX_SM_UIDH=h", MinInterval: -1})
+		if err != nil {
+			t.Fatal(err)
+		}
+		_, err = c.TaskDetail(context.Background(), 1)
+		if !errors.Is(err, ErrTaskNotFound) {
+			t.Fatalf("%s: got %v", body, err)
+		}
+		srv.Close()
 	}
 }

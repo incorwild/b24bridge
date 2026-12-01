@@ -16,6 +16,7 @@ import (
 
 	"b24bridge/internal/bitrix"
 	"b24bridge/internal/inbox"
+	"b24bridge/internal/tasks"
 )
 
 type Deps struct {
@@ -256,11 +257,11 @@ func (h *handlers) chatsList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 	// Task chats are not in the recent list.
 	me := h.d.B24.UserID()
 	var warning string
-	tasks, err := h.d.B24.MyActiveTasks(ctx, me, time.Now().AddDate(0, 0, -30))
+	active, err := h.d.B24.MyActiveTasks(ctx, me, time.Now().AddDate(0, 0, -30))
 	if err != nil {
 		warning = "task chats are missing: " + err.Error()
 	} else {
-		for _, t := range tasks {
+		for _, t := range active {
 			if t.ChatID.Int() == 0 {
 				continue
 			}
@@ -319,11 +320,8 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(map[string]any{
-		"task": t, "my_role": t.Role(h.d.B24.UserID()), "status_name": bitrix.StatusName(t.Status.Int()),
-		"description_text": inbox.PlainText(t.Description),
-		"url":              h.d.B24.TaskURL(h.d.B24.UserID(), int64(id)),
-	}, t.Title), nil
+	me := h.d.B24.UserID()
+	return mcp.NewToolResultStructured(tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id))), t.Title), nil
 }
 
 func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -340,20 +338,12 @@ func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err)
 	}
-	out := make([]map[string]any, 0, len(ts))
+	me := h.d.B24.UserID()
+	out := make([]tasks.View, 0, len(ts))
 	for _, t := range ts {
-		row := map[string]any{
-			"id": t.ID.Int(), "title": t.Title, "status": bitrix.StatusName(t.Status.Int()),
-			"deadline": t.Deadline, "my_role": t.Role(h.d.B24.UserID()), "chat_id": t.ChatID.Int(),
-			"activity_date": t.ActivityDate, "url": h.d.B24.TaskURL(h.d.B24.UserID(), t.ID.Int()),
-		}
-		if t.Responsible != nil {
-			row["responsible"] = t.Responsible.Name
-		}
-		if t.Creator != nil {
-			row["creator"] = t.Creator.Name
-		}
-		out = append(out, row)
+		v := tasks.ViewOf(t, me, h.d.B24.TaskURL(me, t.ID.Int()))
+		v.Description = "" // the list stays short; task_get has the text
+		out = append(out, v)
 	}
 	return mcp.NewToolResultStructured(map[string]any{"tasks": out, "count": len(out)}, fmt.Sprintf("%d task(s)", len(out))), nil
 }

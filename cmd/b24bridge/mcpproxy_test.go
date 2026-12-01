@@ -8,8 +8,10 @@ import (
 	"net/http/httptest"
 	"os"
 	"path/filepath"
+	"slices"
 	"strings"
 	"testing"
+	"time"
 )
 
 func TestReadToken(t *testing.T) {
@@ -83,5 +85,43 @@ func TestMCPProxy(t *testing.T) {
 	}
 	if strings.Join(sessions, ",") != ",s1,s1,s1" {
 		t.Fatalf("sessions %v", sessions)
+	}
+}
+
+// A slow tools/call must not hold up other messages: the tools/list behind
+// it reaches the bridge while the call is still pending. (The order of the
+// two answers is not fixed, so they are compared as a set.)
+func TestMCPProxyToolCallsDoNotBlock(t *testing.T) {
+	release := make(chan struct{})
+	srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		b, _ := io.ReadAll(r.Body)
+		w.Header().Set("Content-Type", "application/json")
+		if strings.Contains(string(b), `"tools/call"`) {
+			select {
+			case <-release:
+			case <-time.After(5 * time.Second): // serial proxy: tools/list never came
+			}
+			fmt.Fprint(w, `{"jsonrpc":"2.0","id":1,"result":{"slow":true}}`)
+			return
+		}
+		close(release)
+		fmt.Fprint(w, `{"jsonrpc":"2.0","id":2,"result":{}}`)
+	}))
+	defer srv.Close()
+	t.Setenv("API_TOKEN", "secret-token")
+	t.Setenv("B24BRIDGE_URL", srv.URL)
+
+	in := strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/call"}
+{"jsonrpc":"2.0","id":2,"method":"tools/list"}
+`)
+	var out bytes.Buffer
+	if err := runMCPProxy(in, &out); err != nil {
+		t.Fatal(err)
+	}
+	got := strings.Split(strings.TrimSpace(out.String()), "\n")
+	slices.Sort(got)
+	want := []string{`{"jsonrpc":"2.0","id":1,"result":{"slow":true}}`, `{"jsonrpc":"2.0","id":2,"result":{}}`}
+	if strings.Join(got, "\n") != strings.Join(want, "\n") {
+		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }

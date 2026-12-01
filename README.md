@@ -26,7 +26,7 @@ go build -o bin/b24bridge ./cmd/b24bridge
 ```
 
 ```bash
-B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(openssl rand -hex 24) WEBHOOK_URLS=https://my.app/hook WEBHOOK_SECRET=$(openssl rand -hex 24) ./bin/b24bridge
+LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(openssl rand -hex 24) WEBHOOK_URLS=https://my.app/hook WEBHOOK_SECRET=$(openssl rand -hex 24) ./bin/b24bridge
 ```
 
 При старте сервис открывает `/online/`, берёт оттуда `sessid` и ваш `USER_ID`.
@@ -222,8 +222,8 @@ B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(o
 | GET | `/inbox?status=new\|done\|all&limit=` | элементы inbox |
 | POST | `/inbox/done` | `{"ids":[1,2]}` |
 | GET / POST | `/drafts` | список / `{"dialog_id","text","inbox_id"}` — черновик на подтверждение |
-| GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель; `roles` — `responsible,accomplice,auditor,creator` |
-| GET | `/task/{id}` | одна задача; `description_text` — описание без BB-кодов |
+| GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель, не больше 200; `roles` — `responsible,accomplice,auditor,creator` |
+| GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; 404, если задачи нет или она не видна вам |
 | GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
 | — | `/mcp` | MCP для агентов |
 
@@ -241,7 +241,7 @@ B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(o
 
 Два источника: сообщения в чатах задач (push мессенджера, сразу, с паузой 3 с на пачку)
 и опрос `tasks.task.list` по `ACTIVITY_DATE` раз в `TASKS_POLL`, который ловит остальное.
-Каждое событие несёт задачу целиком, `status` словом и `url`. У событий в потоке растущий
+Задача в API, MCP и событиях одна и та же: поля в snake_case (`responsible_id`, `chat_id`, `activity_date`, `my_role`, `status`, `url`), имена людей рядом с id, `description` — текст без BB-кодов. У событий в потоке растущий
 `id`: если клиент видит пропуск, ему стоит перечитать `/tasks`.
 
 ## Устройство

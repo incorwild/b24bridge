@@ -2,6 +2,7 @@ package api
 
 import (
 	"bufio"
+	"fmt"
 	"net/http"
 	"net/http/httptest"
 	"strings"
@@ -20,8 +21,8 @@ func TestTasksList(t *testing.T) {
 		t.Fatalf("got %d tasks, want 52 (two pages, capped)", len(ts))
 	}
 	first := ts[0].(map[string]any)
-	if first["status_name"] != "in_progress" || first["my_role"] != "responsible" ||
-		first["description_text"] != "x @Ann" || !strings.HasSuffix(first["url"].(string), "/company/personal/user/54/tasks/task/view/1/") {
+	if first["status"] != "in_progress" || first["my_role"] != "responsible" || first["responsible_id"] != float64(54) ||
+		first["description"] != "x @Ann" || !strings.HasSuffix(first["url"].(string), "/company/personal/user/54/tasks/task/view/1/") {
 		t.Fatalf("task view %v", first)
 	}
 	e.port.mu.Lock()
@@ -55,12 +56,16 @@ func TestTasksList(t *testing.T) {
 func TestTaskGet(t *testing.T) {
 	e := newEnv(t)
 	code, out := e.do(t, "GET", "/task/12", "")
-	if code != 200 || out["title"] != "Fix" || out["status_name"] != "completed" || out["my_role"] != "accomplice" ||
-		out["description_text"] != "line one" || out["deadline"] != "2026-12-01T18:00:00+03:00" {
+	if code != 200 || out["title"] != "Fix" || out["status"] != "completed" || out["my_role"] != "accomplice" ||
+		out["description"] != "line one" || out["deadline"] != "2026-12-01T18:00:00+03:00" || out["chat_id"] != float64(77) ||
+		out["creator_id"] != float64(20) || out["group"] != nil {
 		t.Fatalf("%d %v", code, out)
 	}
-	if code, _ := e.do(t, "GET", "/task/404", ""); code != 502 {
-		t.Fatalf("missing task: %d", code)
+	if code, out := e.do(t, "GET", "/task/404", ""); code != 404 || !strings.Contains(fmt.Sprint(out["error"]), "not found") {
+		t.Fatalf("missing task: %d %v", code, out)
+	}
+	if code, _ := e.do(t, "GET", "/task/405", ""); code != 502 {
+		t.Fatalf("portal error: %d", code)
 	}
 	if code, _ := e.do(t, "GET", "/task/abc", ""); code != 400 {
 		t.Fatalf("bad id: %d", code)
@@ -118,4 +123,13 @@ func TestEventsStream(t *testing.T) {
 		t.Fatalf("no token: %d", r2.StatusCode)
 	}
 	r2.Body.Close()
+}
+
+func TestTasksLimit(t *testing.T) {
+	for q, want := range map[string]int{"": 50, "limit=7": 7, "limit=500": 200, "limit=-3": 50, "limit=x": 50} {
+		r := httptest.NewRequest("GET", "/tasks?"+q, nil)
+		if got := tasksLimit(r); got != want {
+			t.Errorf("%q: %d, want %d", q, got, want)
+		}
+	}
 }

@@ -12,6 +12,7 @@ import (
 	"os"
 	"path/filepath"
 	"strings"
+	"sync"
 	"time"
 )
 
@@ -45,6 +46,9 @@ func readToken() (string, error) {
 	if err != nil {
 		return "", err
 	}
+	if fi, err := os.Stat(f); err == nil && fi.Mode().Perm()&0o077 != 0 {
+		fmt.Fprintf(os.Stderr, "warning: %s is readable by other users (mode %04o); run: chmod 600 %s\n", f, fi.Mode().Perm(), f)
+	}
 	line, _, _ := strings.Cut(string(b), "\n")
 	return strings.TrimSpace(line), nil
 }
@@ -71,6 +75,17 @@ func runMCPProxy(in io.Reader, out io.Writer) error {
 	p := &mcpProxy{url: strings.TrimRight(base, "/") + "/mcp", token: token, out: out,
 		http: &http.Client{Timeout: 5 * time.Minute}}
 
+	// tools/call may take long; run those concurrently so a slow call does
+	// not hold up the rest (including notifications/cancelled). Everything
+	// else stays in order.
+	var wg sync.WaitGroup
+	slots := make(chan struct{}, 8)
+	do := func(line []byte) {
+		if err := p.forward(context.Background(), line); err != nil {
+			fmt.Fprintln(os.Stderr, "b24bridge mcp:", err)
+			p.replyError(line, err)
+		}
+	}
 	sc := bufio.NewScanner(in)
 	sc.Buffer(make([]byte, 64<<10), 16<<20)
 	for sc.Scan() {
@@ -78,12 +93,27 @@ func runMCPProxy(in io.Reader, out io.Writer) error {
 		if len(line) == 0 {
 			continue
 		}
-		if err := p.forward(context.Background(), line); err != nil {
-			fmt.Fprintln(os.Stderr, "b24bridge mcp:", err)
-			p.replyError(line, err)
+		if !isToolCall(line) {
+			do(line)
+			continue
 		}
+		line = bytes.Clone(line) // the scanner reuses its buffer
+		slots <- struct{}{}
+		wg.Add(1)
+		go func() {
+			defer func() { <-slots; wg.Done() }()
+			do(line)
+		}()
 	}
+	wg.Wait()
 	return sc.Err()
+}
+
+func isToolCall(msg []byte) bool {
+	var m struct {
+		Method string `json:"method"`
+	}
+	return json.Unmarshal(msg, &m) == nil && m.Method == "tools/call"
 }
 
 type mcpProxy struct {
@@ -91,6 +121,8 @@ type mcpProxy struct {
 	session    string
 	out        io.Writer
 	http       *http.Client
+
+	mu sync.Mutex // guards session and out
 }
 
 func (p *mcpProxy) forward(ctx context.Context, msg []byte) error {
@@ -98,8 +130,11 @@ func (p *mcpProxy) forward(ctx context.Context, msg []byte) error {
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", "application/json, text/event-stream")
 	req.Header.Set("Authorization", "Bearer "+p.token)
-	if p.session != "" {
-		req.Header.Set("Mcp-Session-Id", p.session)
+	p.mu.Lock()
+	session := p.session
+	p.mu.Unlock()
+	if session != "" {
+		req.Header.Set("Mcp-Session-Id", session)
 	}
 	resp, err := p.http.Do(req)
 	if err != nil {
@@ -107,7 +142,9 @@ func (p *mcpProxy) forward(ctx context.Context, msg []byte) error {
 	}
 	defer resp.Body.Close()
 	if s := resp.Header.Get("Mcp-Session-Id"); s != "" {
+		p.mu.Lock()
 		p.session = s
+		p.mu.Unlock()
 	}
 	if resp.StatusCode == http.StatusAccepted || resp.StatusCode == http.StatusNoContent {
 		return nil // a notification or response from the client
@@ -163,6 +200,8 @@ func (p *mcpProxy) write(msg []byte) error {
 		return fmt.Errorf("bridge sent non-JSON: %.200s", msg)
 	}
 	compact.WriteByte('\n')
+	p.mu.Lock()
+	defer p.mu.Unlock()
 	_, err := p.out.Write(compact.Bytes())
 	return err
 }

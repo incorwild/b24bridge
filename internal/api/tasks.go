@@ -1,52 +1,30 @@
 package api
 
 import (
+	"errors"
 	"net/http"
 	"strings"
 	"time"
 
 	"b24bridge/internal/bitrix"
-	"b24bridge/internal/inbox"
+	"b24bridge/internal/tasks"
 )
 
-// taskView is a task as the API returns it: the portal's fields plus a
-// status word, the account's role, the page URL and a plain-text description.
-type taskView struct {
-	bitrix.Task
-	StatusName      string `json:"status_name"`
-	MyRole          string `json:"my_role,omitempty"`
-	URL             string `json:"url"`
-	DescriptionText string `json:"description_text,omitempty"`
+func (s *Server) view(t bitrix.Task) tasks.View {
+	me := s.B24.UserID()
+	return tasks.ViewOf(t, me, s.B24.TaskURL(me, t.ID.Int()))
 }
 
-func (s *Server) view(t bitrix.Task) taskView {
-	me := s.B24.UserID()
-	role := t.Role(me)
-	if role == "" {
-		switch {
-		case t.CreatedBy.Int() == me:
-			role = "creator"
-		default:
-			for _, a := range t.Auditors {
-				if a.Int() == me {
-					role = "auditor"
-				}
-			}
-		}
-	}
-	return taskView{
-		Task:            t,
-		StatusName:      bitrix.StatusName(t.Status.Int()),
-		MyRole:          role,
-		URL:             s.B24.TaskURL(me, t.ID.Int()),
-		DescriptionText: inbox.PlainText(t.Description),
-	}
+// tasksLimit: the default is 50, the most is 200 (a task carries its
+// description, so pages stay small).
+func tasksLimit(r *http.Request) int {
+	return min(queryInt(r, "limit", 50), 200)
 }
 
 // GET /tasks?roles=responsible,accomplice&status=active|all&since=RFC3339&limit=50
 func (s *Server) tasksList(w http.ResponseWriter, r *http.Request) {
 	q := r.URL.Query()
-	f := bitrix.TaskFilter{UserID: s.B24.UserID(), ActiveOnly: q.Get("status") != "all", Limit: queryInt(r, "limit", 50)}
+	f := bitrix.TaskFilter{UserID: s.B24.UserID(), ActiveOnly: q.Get("status") != "all", Limit: tasksLimit(r)}
 	if v := q.Get("roles"); v != "" {
 		for _, p := range strings.Split(v, ",") {
 			if p = strings.TrimSpace(p); p != "" {
@@ -64,14 +42,14 @@ func (s *Server) tasksList(w http.ResponseWriter, r *http.Request) {
 	}
 	ts, err := s.B24.ListTasks(r.Context(), f)
 	if err != nil {
-		if strings.HasPrefix(err.Error(), "unknown task role") {
+		if errors.Is(err, bitrix.ErrUnknownRole) {
 			writeErr(w, http.StatusBadRequest, err.Error()+"; use responsible, accomplice, auditor, creator")
 			return
 		}
 		writeB24Err(w, err)
 		return
 	}
-	out := make([]taskView, 0, len(ts))
+	out := make([]tasks.View, 0, len(ts))
 	for _, t := range ts {
 		out = append(out, s.view(t))
 	}
@@ -85,6 +63,10 @@ func (s *Server) taskGet(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	t, err := s.B24.TaskDetail(r.Context(), id)
+	if errors.Is(err, bitrix.ErrTaskNotFound) {
+		writeErr(w, http.StatusNotFound, err.Error())
+		return
+	}
 	if err != nil {
 		writeB24Err(w, err)
 		return

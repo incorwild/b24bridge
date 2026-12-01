@@ -25,7 +25,11 @@ func (f *fakeAPI) ListTasks(_ context.Context, flt bitrix.TaskFilter) ([]bitrix.
 	f.lists = append(f.lists, flt)
 	var out []bitrix.Task
 	for _, t := range f.tasks {
-		if t.Role(me) == "" || (flt.ActiveOnly && t.Closed()) {
+		role := t.Role(me)
+		if len(flt.Roles) > 0 {
+			role = t.MyRole(me) // the real portal lists tasks by the asked roles
+		}
+		if role == "" || (flt.ActiveOnly && t.Closed()) {
 			continue
 		}
 		out = append(out, t)
@@ -38,7 +42,7 @@ func (f *fakeAPI) TaskDetail(_ context.Context, id int64) (bitrix.Task, error) {
 	defer f.mu.Unlock()
 	t, ok := f.tasks[id]
 	if !ok {
-		return t, fmt.Errorf("no task %d", id)
+		return t, bitrix.ErrTaskNotFound
 	}
 	return t, nil
 }
@@ -74,7 +78,7 @@ func (r *recorder) kinds() []string {
 	defer r.mu.Unlock()
 	var out []string
 	for _, c := range r.got {
-		out = append(out, fmt.Sprintf("%s:%d", c.Kind, c.Task.ID.Int()))
+		out = append(out, fmt.Sprintf("%s:%d", c.Kind, c.Task.ID))
 	}
 	return out
 }
@@ -125,8 +129,8 @@ func TestPollReportsCreatedUpdatedClosed(t *testing.T) {
 		if c.Kind == KindUpdated && !slices.Equal(c.Fields, []string{"status", "deadline"}) {
 			t.Fatalf("fields %v", c.Fields)
 		}
-		if c.Kind == KindUpdated && c.Status != "in_progress" {
-			t.Fatalf("status %q", c.Status)
+		if c.Kind == KindUpdated && c.Task.Status != "in_progress" {
+			t.Fatalf("status %q", c.Task.Status)
 		}
 	}
 
@@ -219,7 +223,7 @@ func TestDeferredTasksAreNotActiveWork(t *testing.T) {
 	// An active task deferred leaves the list as "closed" with status deferred.
 	api.set(task(1, 6, me, "a"))
 	_ = w.pollSince(ctx, time.Now())
-	if got := rec.kinds(); !slices.Equal(got, []string{"closed:1"}) || rec.got[0].Status != "deferred" {
+	if got := rec.kinds(); !slices.Equal(got, []string{"closed:1"}) || rec.got[0].Task.Status != "deferred" {
 		t.Fatalf("got %v %+v", got, rec.got)
 	}
 
@@ -292,5 +296,67 @@ func TestPushedCommentsAndOwnMessagesDoNotRepeatAsActivity(t *testing.T) {
 	_ = w.pollSince(context.Background(), time.Now())
 	if got := rec.kinds(); len(got) != 0 {
 		t.Fatalf("own message reported: %v", got)
+	}
+}
+
+func TestHandedOverTaskIsReportedAndCreatorTasksAreNotNew(t *testing.T) {
+	api := &fakeAPI{tasks: map[int64]bitrix.Task{1: task(1, 2, me, "mine")}}
+	rec := &recorder{}
+	w := newWatcher(api, rec)
+	_ = w.Seed(context.Background())
+
+	// Handed over: the user only created it now.
+	h := task(1, 2, 99, "mine")
+	h.CreatedBy = bitrix.ID(fmt.Sprint(me))
+	api.set(h)
+	// A task the user created for someone else is not work to report.
+	c := task(2, 2, 99, "delegated")
+	c.CreatedBy = bitrix.ID(fmt.Sprint(me))
+	api.set(c)
+	if err := w.pollSince(context.Background(), time.Now()); err != nil {
+		t.Fatal(err)
+	}
+	if got := rec.kinds(); !slices.Equal(got, []string{"updated:1"}) || !slices.Equal(rec.got[0].Fields, []string{"responsible"}) {
+		t.Fatalf("got %v", got)
+	}
+}
+
+func TestSnapshotIgnoresFormatNoise(t *testing.T) {
+	a, b := task(1, 2, me, "t"), task(1, 2, me, "t")
+	a.Deadline, b.Deadline = "2026-12-01T18:00:00+03:00", "2026-12-01T15:00:00+00:00"
+	a.ActivityDate, b.ActivityDate = "2026-11-30T10:00:00+07:00", "2026-11-30T03:00:00Z"
+	a.Description, b.Description = "one\r\ntwo \n", "one\ntwo"
+	if f := diff(snap(a), snap(b)); len(f) != 0 {
+		t.Fatalf("fields %v", f)
+	}
+	b.Deadline = "2026-12-01T16:00:00Z"
+	if f := diff(snap(a), snap(b)); !slices.Equal(f, []string{"deadline"}) {
+		t.Fatalf("fields %v", f)
+	}
+}
+
+func TestKnownMapDropsInactiveWhenTooBig(t *testing.T) {
+	w := &Watcher{Me: func() int64 { return me }, API: &fakeAPI{tasks: map[int64]bitrix.Task{}}}
+	w.init()
+	for i := int64(1); i <= maxKnown; i++ {
+		w.known[i] = snap(task(i, 5, me, "done"))
+	}
+	w.known[maxKnown+1] = snap(task(maxKnown+1, 2, me, "active"))
+	w.observe(task(maxKnown+2, 2, me, "new"), nil, false)
+	if len(w.known) != 2 {
+		t.Fatalf("known %d, want the 2 active ones", len(w.known))
+	}
+}
+
+// A task deleted after the poll listed it is skipped, not an error.
+func TestCheckSkipsTaskThatIsGone(t *testing.T) {
+	api := &fakeAPI{tasks: map[int64]bitrix.Task{}}
+	rec := &recorder{}
+	w := newWatcher(api, rec)
+	if err := w.check(context.Background(), 404, nil, false); err != nil {
+		t.Fatalf("got %v", err)
+	}
+	if len(rec.got) != 0 {
+		t.Fatalf("got %v", rec.kinds())
 	}
 }
