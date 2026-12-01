@@ -208,15 +208,22 @@ const userAgent = "Mozilla/5.0 (Macintosh; Intel Mac OS X 10_15_7) AppleWebKit/5
 // Call invokes /rest/<method>.json and decodes "result" into out (may be nil).
 // On an auth failure it refreshes the session once and retries.
 func (c *Client) Call(ctx context.Context, method string, params url.Values, out any) error {
+	_, err := c.callPaged(ctx, method, params, out)
+	return err
+}
+
+// callPaged is Call that also returns the list cursor "next" (0 when the
+// portal sent none).
+func (c *Client) callPaged(ctx context.Context, method string, params url.Values, out any) (int, error) {
 	used := c.sessID()
-	err := c.call(ctx, method, params, out)
+	next, err := c.call(ctx, method, params, out)
 	if isAuthError(err) {
 		if rerr := c.refresh(ctx, used); rerr != nil {
-			return rerr
+			return 0, rerr
 		}
-		err = c.call(ctx, method, params, out)
+		next, err = c.call(ctx, method, params, out)
 	}
-	return err
+	return next, err
 }
 
 func isAuthError(err error) bool {
@@ -234,12 +241,12 @@ func isAuthError(err error) bool {
 	return false
 }
 
-func (c *Client) call(ctx context.Context, method string, params url.Values, out any) error {
+func (c *Client) call(ctx context.Context, method string, params url.Values, out any) (int, error) {
 	if c.limiter != nil {
 		select {
 		case <-c.limiter:
 		case <-ctx.Done():
-			return ctx.Err()
+			return 0, ctx.Err()
 		}
 	}
 	form := url.Values{}
@@ -258,34 +265,35 @@ func (c *Client) call(ctx context.Context, method string, params url.Values, out
 
 	resp, err := c.http.Do(req)
 	if err != nil {
-		return err
+		return 0, err
 	}
 	defer resp.Body.Close()
 	if resp.StatusCode >= 300 && resp.StatusCode < 400 {
-		return ErrUnauthorized
+		return 0, ErrUnauthorized
 	}
 	body, err := io.ReadAll(io.LimitReader(resp.Body, 32<<20))
 	if err != nil {
-		return err
+		return 0, err
 	}
 	var env struct {
 		Result json.RawMessage `json:"result"`
+		Next   ID              `json:"next"`
 		APIError
 	}
 	if err := json.Unmarshal(body, &env); err != nil {
 		if resp.StatusCode == http.StatusUnauthorized || resp.StatusCode == http.StatusForbidden {
-			return ErrUnauthorized
+			return 0, ErrUnauthorized
 		}
-		return fmt.Errorf("bitrix24 %s: status %d, non-JSON body: %.200s", method, resp.StatusCode, body)
+		return 0, fmt.Errorf("bitrix24 %s: status %d, non-JSON body: %.200s", method, resp.StatusCode, body)
 	}
 	if env.Code != "" {
 		env.APIError.Status = resp.StatusCode
-		return &env.APIError
+		return 0, &env.APIError
 	}
 	if out == nil {
-		return nil
+		return int(env.Next.Int()), nil
 	}
-	return json.Unmarshal(env.Result, out)
+	return int(env.Next.Int()), json.Unmarshal(env.Result, out)
 }
 
 func parseCookieHeader(h string) []*http.Cookie {

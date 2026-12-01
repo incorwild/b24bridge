@@ -16,6 +16,7 @@ import (
 
 	"b24bridge/internal/bitrix"
 	"b24bridge/internal/inbox"
+	"b24bridge/internal/tasks"
 )
 
 type Deps struct {
@@ -57,8 +58,15 @@ func Handler(d Deps) http.Handler {
 		mcp.WithBoolean("unread_only", mcp.Description("only chats with unread messages")),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.chatsList)
+	s.AddTool(mcp.NewTool("tasks_list",
+		mcp.WithDescription("The user's Bitrix24 tasks, most recent activity first: id, title, status, deadline, people, url. By default the active tasks where the user is responsible or accomplice."),
+		mcp.WithString("roles", mcp.Description("comma-separated: responsible, accomplice, auditor, creator; empty = responsible,accomplice")),
+		mcp.WithBoolean("include_closed", mcp.Description("also list completed and declined tasks")),
+		mcp.WithNumber("limit", mcp.Description("default 30, at most 200")),
+		mcp.WithReadOnlyHintAnnotation(true),
+	), h.tasksList)
 	s.AddTool(mcp.NewTool("task_get",
-		mcp.WithDescription("Task title, status, responsible and accomplices."),
+		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices and url. Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
 		mcp.WithNumber("task_id", mcp.Required()),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
@@ -249,11 +257,11 @@ func (h *handlers) chatsList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 	// Task chats are not in the recent list.
 	me := h.d.B24.UserID()
 	var warning string
-	tasks, err := h.d.B24.MyActiveTasks(ctx, me, time.Now().AddDate(0, 0, -30))
+	active, err := h.d.B24.MyActiveTasks(ctx, me, time.Now().AddDate(0, 0, -30))
 	if err != nil {
 		warning = "task chats are missing: " + err.Error()
 	} else {
-		for _, t := range tasks {
+		for _, t := range active {
 			if t.ChatID.Int() == 0 {
 				continue
 			}
@@ -308,14 +316,36 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 	if id <= 0 {
 		return errResult(fmt.Errorf("task_id is required"))
 	}
-	t, err := h.d.B24.TaskGet(ctx, int64(id))
+	t, err := h.d.B24.TaskDetail(ctx, int64(id))
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(map[string]any{
-		"task": t, "my_role": t.Role(h.d.B24.UserID()),
-		"url": fmt.Sprintf("%s/company/personal/user/%d/tasks/task/view/%d/", h.d.B24.Portal(), h.d.B24.UserID(), id),
-	}, t.Title), nil
+	me := h.d.B24.UserID()
+	return mcp.NewToolResultStructured(tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id))), t.Title), nil
+}
+
+func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
+	f := bitrix.TaskFilter{UserID: h.d.B24.UserID(), ActiveOnly: !r.GetBool("include_closed", false), Limit: r.GetInt("limit", 30)}
+	if f.Limit > 200 {
+		f.Limit = 200
+	}
+	for _, p := range strings.Split(r.GetString("roles", ""), ",") {
+		if p = strings.TrimSpace(p); p != "" {
+			f.Roles = append(f.Roles, p)
+		}
+	}
+	ts, err := h.d.B24.ListTasks(ctx, f)
+	if err != nil {
+		return errResult(err)
+	}
+	me := h.d.B24.UserID()
+	out := make([]tasks.View, 0, len(ts))
+	for _, t := range ts {
+		v := tasks.ViewOf(t, me, h.d.B24.TaskURL(me, t.ID.Int()))
+		v.Description = "" // the list stays short; task_get has the text
+		out = append(out, v)
+	}
+	return mcp.NewToolResultStructured(map[string]any{"tasks": out, "count": len(out)}, fmt.Sprintf("%d task(s)", len(out))), nil
 }
 
 func (h *handlers) proposeReply(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {

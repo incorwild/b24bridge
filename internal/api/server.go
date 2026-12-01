@@ -28,6 +28,8 @@ type Server struct {
 	AllowedHosts []string
 	Inbox        *inbox.Inbox
 	MCP          http.Handler // mounted at /mcp when set
+	// Events feeds GET /events (Server-Sent Events) when set.
+	Events *Hub
 }
 
 func (s *Server) Handler() http.Handler {
@@ -41,6 +43,11 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chat/{dialog}/messages", s.messages)
 	mux.HandleFunc("POST /chat/{dialog}/read", s.read)
 	mux.HandleFunc("GET /chat/{dialog}/read-status", s.readStatus)
+	mux.HandleFunc("GET /tasks", s.tasksList)
+	mux.HandleFunc("GET /task/{id}", s.taskGet)
+	if s.Events != nil {
+		mux.HandleFunc("GET /events", s.events)
+	}
 	if s.Inbox != nil {
 		mux.HandleFunc("GET /inbox", s.inboxList)
 		mux.HandleFunc("POST /inbox/done", s.inboxDone)

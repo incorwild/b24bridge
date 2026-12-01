@@ -3,6 +3,8 @@ package bitrix
 import (
 	"context"
 	"encoding/json"
+	"errors"
+	"fmt"
 	"net/url"
 	"strconv"
 	"time"
@@ -19,7 +21,111 @@ type Task struct {
 	ChatID        ID     `json:"chatId"`
 	Status        ID     `json:"status"`
 	ActivityDate  string `json:"activityDate"`
+
+	// Filled only by the detailed calls (TaskDetail, ListTasks).
+	Description string     `json:"description,omitempty"`
+	Priority    ID         `json:"priority,omitempty"`
+	Deadline    string     `json:"deadline,omitempty"`
+	CreatedBy   ID         `json:"createdBy,omitempty"`
+	CreatedDate string     `json:"createdDate,omitempty"`
+	ChangedDate string     `json:"changedDate,omitempty"`
+	ClosedDate  string     `json:"closedDate,omitempty"`
+	GroupID     ID         `json:"groupId,omitempty"`
+	Auditors    []ID       `json:"auditors,omitempty"`
+	Creator     *TaskUser  `json:"creator,omitempty"`
+	Responsible *TaskUser  `json:"responsible,omitempty"`
+	Group       *TaskGroup `json:"group,omitempty"`
 }
+
+type TaskUser struct {
+	ID   ID     `json:"id"`
+	Name string `json:"name"`
+}
+
+type TaskGroup struct {
+	ID   ID     `json:"id"`
+	Name string `json:"name"`
+}
+
+// The portal sends an empty PHP array ([]) instead of an object when a task
+// has no group (seen on a cloud portal 2026-11-30), and may do the same for
+// people; anything but an object reads as empty.
+func (g *TaskGroup) UnmarshalJSON(b []byte) error {
+	type plain TaskGroup
+	*g = TaskGroup{}
+	if !isObject(b) {
+		return nil
+	}
+	return json.Unmarshal(b, (*plain)(g))
+}
+
+func (u *TaskUser) UnmarshalJSON(b []byte) error {
+	type plain TaskUser
+	*u = TaskUser{}
+	if !isObject(b) {
+		return nil
+	}
+	return json.Unmarshal(b, (*plain)(u))
+}
+
+func isObject(b []byte) bool {
+	for _, c := range b {
+		switch c {
+		case ' ', '\t', '\n', '\r':
+			continue
+		case '{':
+			return true
+		}
+		return false
+	}
+	return false
+}
+
+// Task statuses (tasks.task.* STATUS / REAL_STATUS).
+const (
+	TaskNew        = 1
+	TaskPending    = 2
+	TaskInProgress = 3
+	TaskReview     = 4 // waiting for the creator's control
+	TaskCompleted  = 5
+	TaskDeferred   = 6
+	TaskDeclined   = 7
+)
+
+// StatusName is a stable English name for a status code.
+func StatusName(s int64) string {
+	switch s {
+	case TaskNew:
+		return "new"
+	case TaskPending:
+		return "pending"
+	case TaskInProgress:
+		return "in_progress"
+	case TaskReview:
+		return "review"
+	case TaskCompleted:
+		return "completed"
+	case TaskDeferred:
+		return "deferred"
+	case TaskDeclined:
+		return "declined"
+	}
+	return "unknown"
+}
+
+// Closed reports whether the task was completed or declined.
+func (t Task) Closed() bool {
+	s := t.Status.Int()
+	return s == TaskCompleted || s == TaskDeclined
+}
+
+// ActiveStatus reports whether a status is on the work list: new, pending,
+// in progress or waiting for control. Completed, declined and deferred
+// tasks are not (the same split as ListTasks' ActiveOnly).
+func ActiveStatus(s int64) bool { return s >= TaskNew && s <= TaskReview }
+
+// Active is ActiveStatus of the task.
+func (t Task) Active() bool { return ActiveStatus(t.Status.Int()) }
 
 // Role returns "responsible", "accomplice" or "" for userID.
 func (t Task) Role(userID int64) string {
@@ -29,6 +135,23 @@ func (t Task) Role(userID int64) string {
 	for _, a := range t.Accomplices {
 		if a.Int() == userID {
 			return "accomplice"
+		}
+	}
+	return ""
+}
+
+// MyRole is Role with the fallbacks "creator" and "auditor" for tasks the
+// user does not work on. Needs CreatedBy and Auditors (TaskDetail, ListTasks).
+func (t Task) MyRole(userID int64) string {
+	if r := t.Role(userID); r != "" {
+		return r
+	}
+	if t.CreatedBy.Int() == userID {
+		return "creator"
+	}
+	for _, a := range t.Auditors {
+		if a.Int() == userID {
+			return "auditor"
 		}
 	}
 	return ""
@@ -45,11 +168,29 @@ func addSelect(v url.Values) {
 func (c *Client) TaskGet(ctx context.Context, taskID int64) (Task, error) {
 	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
 	addSelect(v)
-	var out struct {
-		Task Task `json:"task"`
+	return c.taskCall(ctx, "tasks.task.get", v)
+}
+
+// ErrTaskNotFound: the portal has no such task for this account. It answers
+// with an empty array in place of the task object, not with an error.
+var ErrTaskNotFound = errors.New("task not found or not visible to this account")
+
+// taskCall decodes result.task of tasks.task.get; anything but an object
+// there means ErrTaskNotFound.
+func (c *Client) taskCall(ctx context.Context, method string, v url.Values) (Task, error) {
+	var raw json.RawMessage
+	if err := c.Call(ctx, method, v, &raw); err != nil {
+		return Task{}, err
 	}
-	err := c.Call(ctx, "tasks.task.get", v, &out)
-	return out.Task, err
+	var out struct {
+		Task json.RawMessage `json:"task"`
+	}
+	if !isObject(raw) || json.Unmarshal(raw, &out) != nil || !isObject(out.Task) {
+		return Task{}, ErrTaskNotFound
+	}
+	var t Task
+	err := json.Unmarshal(out.Task, &t)
+	return t, err
 }
 
 // MyActiveTasks lists tasks where userID is responsible or accomplice and
@@ -69,6 +210,110 @@ func (c *Client) MyActiveTasks(ctx context.Context, userID int64, since time.Tim
 	}
 	err := c.Call(ctx, "tasks.task.list", v, &out)
 	return out.Tasks, err
+}
+
+var taskDetailSelect = []string{"ID", "TITLE", "DESCRIPTION", "STATUS", "PRIORITY", "DEADLINE",
+	"CREATED_BY", "CREATED_DATE", "CHANGED_DATE", "CLOSED_DATE", "ACTIVITY_DATE", "RESPONSIBLE_ID",
+	"ACCOMPLICES", "AUDITORS", "GROUP_ID", "CHAT_ID"}
+
+func addDetailSelect(v url.Values) {
+	for i, f := range taskDetailSelect {
+		v.Set("select["+strconv.Itoa(i)+"]", f)
+	}
+}
+
+// TaskDetail is TaskGet with description, dates, people and group.
+func (c *Client) TaskDetail(ctx context.Context, taskID int64) (Task, error) {
+	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
+	addDetailSelect(v)
+	return c.taskCall(ctx, "tasks.task.get", v)
+}
+
+// ErrUnknownRole is returned by ListTasks for a role it does not know.
+var ErrUnknownRole = errors.New("unknown task role")
+
+// TaskFilter selects tasks for ListTasks. Roles are OR-ed together; the
+// other fields narrow the result.
+type TaskFilter struct {
+	UserID int64
+	// Roles: "responsible", "accomplice", "auditor", "creator". Empty means
+	// responsible and accomplice (the tasks the user works on).
+	Roles []string
+	// ActiveOnly drops completed and declined tasks (and deferred ones).
+	ActiveOnly bool
+	// ActivitySince keeps tasks with activity (edits, comments) after it.
+	ActivitySince time.Time
+	// Limit caps the result; the portal pages by 50. Default 50, at most 500.
+	Limit int
+}
+
+var roleFields = map[string]string{
+	"responsible": "RESPONSIBLE_ID",
+	"accomplice":  "ACCOMPLICE",
+	"auditor":     "AUDITOR",
+	"creator":     "CREATED_BY",
+}
+
+// ListTasks returns tasks with details, most recent activity first.
+func (c *Client) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
+	roles := f.Roles
+	if len(roles) == 0 {
+		roles = []string{"responsible", "accomplice"}
+	}
+	limit := f.Limit
+	if limit <= 0 {
+		limit = 50
+	}
+	if limit > 500 {
+		limit = 500
+	}
+	uid := strconv.FormatInt(f.UserID, 10)
+	base := url.Values{"order[ACTIVITY_DATE]": {"desc"}}
+	base.Set("filter[::SUBFILTER-ROLES][::LOGIC]", "OR")
+	for _, r := range roles {
+		field, ok := roleFields[r]
+		if !ok {
+			return nil, fmt.Errorf("%w %q", ErrUnknownRole, r)
+		}
+		base.Set("filter[::SUBFILTER-ROLES]["+field+"]", uid)
+	}
+	if f.ActiveOnly {
+		base.Set("filter[<REAL_STATUS]", strconv.Itoa(TaskCompleted))
+	}
+	if !f.ActivitySince.IsZero() {
+		base.Set("filter[>ACTIVITY_DATE]", f.ActivitySince.Format(time.RFC3339))
+	}
+	addDetailSelect(base)
+
+	var all []Task
+	for start := 0; len(all) < limit; {
+		v := url.Values{}
+		for k, vs := range base {
+			v[k] = vs
+		}
+		v.Set("start", strconv.Itoa(start))
+		var out struct {
+			Tasks []Task `json:"tasks"`
+		}
+		next, err := c.callPaged(ctx, "tasks.task.list", v, &out)
+		if err != nil {
+			return nil, err
+		}
+		all = append(all, out.Tasks...)
+		if next <= start || len(out.Tasks) == 0 {
+			break
+		}
+		start = next
+	}
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	return all, nil
+}
+
+// TaskURL is the task's page on the portal as seen by userID.
+func (c *Client) TaskURL(userID, taskID int64) string {
+	return fmt.Sprintf("%s/company/personal/user/%d/tasks/task/view/%d/", c.Portal(), userID, taskID)
 }
 
 // DialogInfo is the part of im.dialog.get used to classify chats.

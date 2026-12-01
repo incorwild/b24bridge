@@ -22,6 +22,8 @@ type portal struct {
 	srv  *httptest.Server
 	mu   sync.Mutex
 	sent []string // "dialog|text"
+	// taskForms are the forms of tasks.task.list calls.
+	taskForms []map[string][]string
 }
 
 func newPortal(t *testing.T) *portal {
@@ -74,6 +76,31 @@ func newPortal(t *testing.T) *portal {
 			fmt.Fprint(w, `{"result":{"chat_id":7,"messages":[{"id":10,"author_id":88,"text":"hi"}],"users":[]}}`)
 		case "im.dialog.get":
 			fmt.Fprint(w, `{"result":{"last_message_id":10,"readed_list":[{"user_id":88,"message_id":10}]}}`)
+		case "tasks.task.list":
+			p.mu.Lock()
+			p.taskForms = append(p.taskForms, f)
+			p.mu.Unlock()
+			// Two pages: 50 tasks with next=50, then 3.
+			from, n, next := 1, 50, `,"next":50`
+			if f.Get("start") == "50" {
+				from, n, next = 51, 3, ""
+			}
+			var items []string
+			for i := from; i < from+n; i++ {
+				items = append(items, fmt.Sprintf(`{"id":"%d","title":"T%d","status":"3","responsibleId":"54","accomplices":[],"chatId":"%d","description":"[B]x[/B] [USER=1]Ann[/USER]"}`, i, i, i*10))
+			}
+			fmt.Fprintf(w, `{"result":{"tasks":[%s]}%s,"total":53}`, strings.Join(items, ","), next)
+		case "tasks.task.get":
+			switch f.Get("taskId") {
+			case "404": // the portal's answer for a task that does not exist
+				fmt.Fprint(w, `{"result":{"task":[]}}`)
+				return
+			case "405":
+				w.WriteHeader(400)
+				fmt.Fprint(w, `{"error":"ERROR_CORE","error_description":"no task"}`)
+				return
+			}
+			fmt.Fprintf(w, `{"result":{"task":{"id":"%s","title":"Fix","status":"5","responsibleId":"20","accomplices":["54"],"createdBy":"20","chatId":77,"description":"line [I]one[/I]","deadline":"2026-12-01T18:00:00+03:00"}}}`, f.Get("taskId"))
 		default:
 			fmt.Fprint(w, `{"error":"ERROR_METHOD_NOT_FOUND","error_description":"x"}`)
 		}
