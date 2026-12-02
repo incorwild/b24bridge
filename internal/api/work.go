@@ -30,7 +30,7 @@ func writeWorkErr(w http.ResponseWriter, err error) {
 	}
 }
 
-// POST /task/{id}/stage {"names":["бэкенд/в работе","в работе"]} moves the task
+// POST /task/{id}/stage {"names":["бэкенд/в работе","бэк/в работе","в работе"]} moves the task
 // to the first of these stages its group has. Empty names take the defaults.
 func (s *Server) taskStage(w http.ResponseWriter, r *http.Request) {
 	id, ok := pathInt(w, r, "id")

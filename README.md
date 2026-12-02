@@ -228,7 +228,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель, не больше 200; `roles` — `responsible,accomplice,auditor,creator` |
 | GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; 404, если задачи нет или она не видна вам |
 | GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
-| POST | `/task/{id}/stage` | `{"names":["бэкенд/в работе","в работе"]}` — переносит задачу на первую из этих стадий канбана проекта |
+| POST | `/task/{id}/stage` | `{"names":["бэкенд/в работе","бэк/в работе","в работе"]}` — переносит задачу на первую из этих стадий канбана проекта |
 | GET / POST | `/task/{id}/deadline` | `?hours=12` показывает расчётный срок; `{"hours":12,"deadline":"…"}` ставит его, если срока ещё нет и дата та же |
 | GET | `/task/{id}/estimate` | оценка, предложенная агентом и ждущая вас |
 | — | `/mcp` | MCP для агентов |

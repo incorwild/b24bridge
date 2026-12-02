@@ -37,6 +37,7 @@ func stage(id, title string) bitrix.Stage {
 func TestStartStage(t *testing.T) {
 	both := []bitrix.Stage{stage("320", "ФРОНТ/В РАБОТЕ"), stage("312", "БЭКЭНД/В РАБОТЕ"), stage("308", "БЭКУ")}
 	plain := []bitrix.Stage{stage("214", "НОВОЕ"), stage("220", "В РАБОТЕ")}
+	short := []bitrix.Stage{stage("1", "БЭКУ"), stage("2", "ФРОНТ/В РАБОТЕ"), stage("3", "БЭК/В РАБОТЕ"), stage("4", "НА ТЕСТ")}
 	front := []bitrix.Stage{stage("320", "ФРОНТ/В РАБОТЕ")}
 	for _, c := range []struct {
 		name      string
@@ -48,6 +49,7 @@ func TestStartStage(t *testing.T) {
 	}{
 		{"backend column", both, "308", "36", "3", []int64{312}, false},
 		{"plain column", plain, "214", "30", "2", []int64{220}, false},
+		{"short backend column", short, "1", "42", "2", []int64{3}, false},
 		{"already there", plain, "220", "30", "3", nil, true},
 		{"never the front column", front, "1", "36", "3", nil, true},
 		{"no group", plain, "0", "0", "3", nil, true},

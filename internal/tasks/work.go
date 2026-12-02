@@ -14,7 +14,10 @@ import (
 )
 
 // DefaultWorkStages are tried in order against a group's stage titles.
-var DefaultWorkStages = []string{"бэкенд/в работе", "в работе"}
+//
+// The portal's projects name the backend column "БЭКЭНД/В РАБОТЕ" or
+// "БЭК/В РАБОТЕ", and some have only "В РАБОТЕ".
+var DefaultWorkStages = []string{"бэкенд/в работе", "бэк/в работе", "в работе"}
 
 // WorkAPI is what taking a task into work needs from the Bitrix24 client.
 type WorkAPI interface {
