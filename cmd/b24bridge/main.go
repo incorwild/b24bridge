@@ -233,7 +233,13 @@ func main() {
 	go func() { _ = listener.Run(ctx) }()
 
 	directSend := os.Getenv("AGENT_SEND_MODE") == "direct"
-	mcpHandler := mcpserver.Handler(mcpserver.Deps{B24: b24, Inbox: in, DirectSend: directSend})
+	calendar, err := tasks.ParseCalendar(os.Getenv("TASKS_TIMEZONE"), os.Getenv("TASKS_DEADLINE_TIME"))
+	if err != nil {
+		fatal("config", err)
+	}
+	mcpHandler := mcpserver.Handler(mcpserver.Deps{B24: b24, Inbox: in, DirectSend: directSend, Calendar: calendar,
+		OnEstimate: func(e tasks.Estimate) { hub.Publish("task.estimate", e) },
+	})
 
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
@@ -241,7 +247,7 @@ func main() {
 	}
 	srv := &http.Server{
 		Addr: addr,
-		Handler: (&api.Server{B24: b24, Listener: listener, Token: token, Inbox: in, MCP: mcpHandler, Events: hub,
+		Handler: (&api.Server{B24: b24, Listener: listener, Token: token, Inbox: in, MCP: mcpHandler, Events: hub, Calendar: calendar, Work: watcher.Track(b24),
 			AllowedHosts: splitList(os.Getenv("API_ALLOWED_HOSTS"))}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

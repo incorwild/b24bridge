@@ -36,7 +36,7 @@ type Change struct {
 	Kind string `json:"kind"`
 	Task View   `json:"task"`
 	// Fields lists what changed for "updated": status, deadline, title,
-	// responsible, accomplices, priority, description. "activity" alone
+	// stage, responsible, accomplices, priority, description. "activity" alone
 	// means something happened (usually a comment) that the push did not
 	// report, e.g. while it was disconnected.
 	Fields []string `json:"fields,omitempty"`
@@ -73,14 +73,16 @@ type Watcher struct {
 	Debounce time.Duration
 
 	mu    sync.Mutex
+	own   map[int64]map[string]ownChange // the bridge's writes not yet seen
+	quiet map[int64]time.Time            // no bare "activity" until then
 	known map[int64]snapshot
 	kicks chan kick
 	now   func() time.Time
 }
 
 type snapshot struct {
-	status, deadline, title, responsible, accomplices, priority, description string
-	activity                                                                 string
+	status, stage, deadline, title, responsible, accomplices, priority, description string
+	activity                                                                        string
 }
 
 type kick struct {
@@ -102,6 +104,7 @@ func snap(t bitrix.Task) snapshot {
 	}
 	return snapshot{
 		status:      string(t.Status),
+		stage:       string(t.StageID),
 		deadline:    normTime(t.Deadline),
 		title:       t.Title,
 		responsible: string(t.ResponsibleID),
@@ -147,6 +150,9 @@ func diff(a, b snapshot) []string {
 	if a.status != b.status {
 		f = append(f, "status")
 	}
+	if a.stage != b.stage {
+		f = append(f, "stage")
+	}
 	if a.deadline != b.deadline {
 		f = append(f, "deadline")
 	}
@@ -174,6 +180,9 @@ func (w *Watcher) init() {
 	}
 	if w.known == nil {
 		w.known = map[int64]snapshot{}
+	}
+	if w.own == nil {
+		w.own, w.quiet = map[int64]map[string]ownChange{}, map[int64]time.Time{}
 	}
 	if w.now == nil {
 		w.now = time.Now
@@ -353,9 +362,15 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 	id := t.ID.Int()
 	now := snap(t)
 	w.mu.Lock()
+	w.init()
 	prev, seen := w.known[id]
 	w.known[id] = now
 	w.pruneLocked(id)
+	var fields []string
+	var echo bool
+	if seen {
+		fields, echo = w.withoutOwnLocked(id, diff(prev, now), now)
+	}
 	w.mu.Unlock()
 
 	base := Change{Task: ViewOf(t, w.Me(), w.API.TaskURL(w.Me(), id))}
@@ -373,7 +388,6 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 		}
 		emit(KindCreated, nil, nil)
 	default:
-		fields := diff(prev, now)
 		switch {
 		case len(fields) > 0:
 			if !t.Active() && slices.Contains(fields, "status") && activeStatus(prev.status) {
@@ -381,7 +395,7 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 			} else {
 				emit(KindUpdated, fields, nil)
 			}
-		case c == nil && !quiet && prev.activity != now.activity && t.Active():
+		case c == nil && !quiet && !echo && prev.activity != now.activity && t.Active():
 			emit(KindUpdated, []string{"activity"}, nil)
 		}
 	}

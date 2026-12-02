@@ -6,6 +6,7 @@ import (
 	"errors"
 	"fmt"
 	"net/url"
+	"sort"
 	"strconv"
 	"time"
 )
@@ -23,14 +24,17 @@ type Task struct {
 	ActivityDate  string `json:"activityDate"`
 
 	// Filled only by the detailed calls (TaskDetail, ListTasks).
-	Description string     `json:"description,omitempty"`
-	Priority    ID         `json:"priority,omitempty"`
-	Deadline    string     `json:"deadline,omitempty"`
-	CreatedBy   ID         `json:"createdBy,omitempty"`
-	CreatedDate string     `json:"createdDate,omitempty"`
-	ChangedDate string     `json:"changedDate,omitempty"`
-	ClosedDate  string     `json:"closedDate,omitempty"`
-	GroupID     ID         `json:"groupId,omitempty"`
+	Description string `json:"description,omitempty"`
+	Priority    ID     `json:"priority,omitempty"`
+	Deadline    string `json:"deadline,omitempty"`
+	CreatedBy   ID     `json:"createdBy,omitempty"`
+	CreatedDate string `json:"createdDate,omitempty"`
+	ChangedDate string `json:"changedDate,omitempty"`
+	ClosedDate  string `json:"closedDate,omitempty"`
+	GroupID     ID     `json:"groupId,omitempty"`
+	StageID     ID     `json:"stageId,omitempty"` // kanban column in the group
+	// StageTitle is the column's name, added by the detailed calls.
+	StageTitle  string     `json:"stageTitle,omitempty"`
 	Auditors    []ID       `json:"auditors,omitempty"`
 	Creator     *TaskUser  `json:"creator,omitempty"`
 	Responsible *TaskUser  `json:"responsible,omitempty"`
@@ -214,7 +218,7 @@ func (c *Client) MyActiveTasks(ctx context.Context, userID int64, since time.Tim
 
 var taskDetailSelect = []string{"ID", "TITLE", "DESCRIPTION", "STATUS", "PRIORITY", "DEADLINE",
 	"CREATED_BY", "CREATED_DATE", "CHANGED_DATE", "CLOSED_DATE", "ACTIVITY_DATE", "RESPONSIBLE_ID",
-	"ACCOMPLICES", "AUDITORS", "GROUP_ID", "CHAT_ID"}
+	"ACCOMPLICES", "AUDITORS", "GROUP_ID", "STAGE_ID", "CHAT_ID"}
 
 func addDetailSelect(v url.Values) {
 	for i, f := range taskDetailSelect {
@@ -226,7 +230,13 @@ func addDetailSelect(v url.Values) {
 func (c *Client) TaskDetail(ctx context.Context, taskID int64) (Task, error) {
 	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
 	addDetailSelect(v)
-	return c.taskCall(ctx, "tasks.task.get", v)
+	t, err := c.taskCall(ctx, "tasks.task.get", v)
+	if err == nil {
+		one := []Task{t}
+		c.addStageTitles(ctx, one)
+		t = one[0]
+	}
+	return t, err
 }
 
 // ErrUnknownRole is returned by ListTasks for a role it does not know.
@@ -255,6 +265,10 @@ var roleFields = map[string]string{
 }
 
 // ListTasks returns tasks with details, most recent activity first.
+//
+// Each role is asked for on its own and the answers are merged: the portal's
+// OR filter loses tasks once AUDITOR is among the roles (2026-12-01: 72 tasks
+// for responsible or accomplice, 8 after adding auditor).
 func (c *Client) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	roles := f.Roles
 	if len(roles) == 0 {
@@ -267,16 +281,48 @@ func (c *Client) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 	if limit > 500 {
 		limit = 500
 	}
-	uid := strconv.FormatInt(f.UserID, 10)
-	base := url.Values{"order[ACTIVITY_DATE]": {"desc"}}
-	base.Set("filter[::SUBFILTER-ROLES][::LOGIC]", "OR")
+	fields := make([]string, 0, len(roles))
 	for _, r := range roles {
 		field, ok := roleFields[r]
 		if !ok {
 			return nil, fmt.Errorf("%w %q", ErrUnknownRole, r)
 		}
-		base.Set("filter[::SUBFILTER-ROLES]["+field+"]", uid)
+		fields = append(fields, field)
 	}
+
+	var all []Task
+	seen := map[int64]bool{}
+	for _, field := range fields {
+		ts, err := c.listRole(ctx, f, field, limit)
+		if err != nil {
+			return nil, err
+		}
+		for _, t := range ts {
+			if !seen[t.ID.Int()] {
+				seen[t.ID.Int()] = true
+				all = append(all, t)
+			}
+		}
+	}
+	if len(fields) > 1 {
+		sort.SliceStable(all, func(i, j int) bool { return activity(all[i]).After(activity(all[j])) })
+	}
+	if len(all) > limit {
+		all = all[:limit]
+	}
+	c.addStageTitles(ctx, all)
+	return all, nil
+}
+
+func activity(t Task) time.Time {
+	at, _ := time.Parse(time.RFC3339, t.ActivityDate)
+	return at
+}
+
+// listRole pages through the tasks where the user has one role.
+func (c *Client) listRole(ctx context.Context, f TaskFilter, field string, limit int) ([]Task, error) {
+	base := url.Values{"order[ACTIVITY_DATE]": {"desc"}}
+	base.Set("filter["+field+"]", strconv.FormatInt(f.UserID, 10))
 	if f.ActiveOnly {
 		base.Set("filter[<REAL_STATUS]", strconv.Itoa(TaskCompleted))
 	}
@@ -304,9 +350,6 @@ func (c *Client) ListTasks(ctx context.Context, f TaskFilter) ([]Task, error) {
 			break
 		}
 		start = next
-	}
-	if len(all) > limit {
-		all = all[:limit]
 	}
 	return all, nil
 }

@@ -39,7 +39,8 @@ type Client struct {
 	base *url.URL
 	http *http.Client
 
-	jar *swapJar
+	jar    *swapJar
+	stages *stageCache
 
 	mu     sync.RWMutex
 	sessid string
@@ -82,7 +83,7 @@ func New(opts Options) (*Client, error) {
 	if interval == 0 {
 		interval = 500 * time.Millisecond
 	}
-	c := &Client{base: base, http: hc, sessid: opts.SessID, jar: &swapJar{}}
+	c := &Client{base: base, http: hc, sessid: opts.SessID, jar: &swapJar{}, stages: &stageCache{}}
 	hc.Jar = c.jar
 	c.auth.init()
 	c.ReplaceCookies(opts.Cookie)

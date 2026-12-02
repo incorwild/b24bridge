@@ -22,6 +22,8 @@ type portal struct {
 	srv  *httptest.Server
 	mu   sync.Mutex
 	sent []string // "dialog|text"
+	// writes are the calls that change tasks: "method id value".
+	writes []string
 	// taskForms are the forms of tasks.task.list calls.
 	taskForms []map[string][]string
 }
@@ -80,6 +82,11 @@ func newPortal(t *testing.T) *portal {
 			p.mu.Lock()
 			p.taskForms = append(p.taskForms, f)
 			p.mu.Unlock()
+			if f.Get("filter[AUDITOR]") != "" {
+				// One task of its own, one the other role also returns.
+				fmt.Fprint(w, `{"result":{"tasks":[{"id":"900","title":"watch","status":"2","groupId":"30","stageId":"214","activityDate":"2026-12-01T10:00:00+03:00"},{"id":"1","title":"T1","status":"3"}]}}`)
+				return
+			}
 			// Two pages: 50 tasks with next=50, then 3.
 			from, n, next := 1, 50, `,"next":50`
 			if f.Get("start") == "50" {
@@ -90,7 +97,22 @@ func newPortal(t *testing.T) *portal {
 				items = append(items, fmt.Sprintf(`{"id":"%d","title":"T%d","status":"3","responsibleId":"54","accomplices":[],"chatId":"%d","description":"[B]x[/B] [USER=1]Ann[/USER]"}`, i, i, i*10))
 			}
 			fmt.Fprintf(w, `{"result":{"tasks":[%s]}%s,"total":53}`, strings.Join(items, ","), next)
+		case "task.stages.get":
+			if f.Get("entityId") == "30" {
+				fmt.Fprint(w, `{"result":{"220":{"ID":"220","TITLE":"В РАБОТЕ","SORT":"600"},"214":{"ID":"214","TITLE":"НОВОЕ","SORT":"300"}}}`)
+				return
+			}
+			fmt.Fprint(w, `{"result":[]}`)
+		case "task.stages.movetask", "tasks.task.update":
+			p.mu.Lock()
+			p.writes = append(p.writes, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json")+" "+f.Get("id")+f.Get("taskId")+" "+f.Get("stageId")+f.Get("fields[DEADLINE]"))
+			p.mu.Unlock()
+			fmt.Fprint(w, `{"result":true}`)
 		case "tasks.task.get":
+			if f.Get("taskId") == "300" {
+				fmt.Fprint(w, `{"result":{"task":{"id":"300","status":"3","groupId":"30","stageId":"214","deadline":null}}}`)
+				return
+			}
 			switch f.Get("taskId") {
 			case "404": // the portal's answer for a task that does not exist
 				fmt.Fprint(w, `{"result":{"task":[]}}`)

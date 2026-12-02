@@ -86,6 +86,9 @@ CREATE TABLE IF NOT EXISTS drafts (
   id INTEGER PRIMARY KEY AUTOINCREMENT,
   dialog_id TEXT NOT NULL, text TEXT NOT NULL, inbox_id INTEGER,
   status TEXT NOT NULL DEFAULT 'pending', sent_message_id INTEGER, note TEXT,
+  created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS estimates (
+  task_id INTEGER PRIMARY KEY, hours REAL NOT NULL, note TEXT NOT NULL DEFAULT '',
   created_at TEXT NOT NULL);`)
 	if err != nil {
 		db.Close()

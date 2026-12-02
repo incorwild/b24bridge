@@ -360,3 +360,19 @@ func TestCheckSkipsTaskThatIsGone(t *testing.T) {
 		t.Fatalf("got %v", rec.kinds())
 	}
 }
+
+func TestStageChangeIsReported(t *testing.T) {
+	ctx := context.Background()
+	a := task(1, 3, me, "a")
+	a.StageID = "310"
+	api := &fakeAPI{tasks: map[int64]bitrix.Task{1: a}}
+	rec := &recorder{}
+	w := newWatcher(api, rec)
+	_ = w.Seed(ctx)
+	a.StageID = "308"
+	api.set(a)
+	_ = w.pollSince(ctx, time.Now())
+	if len(rec.got) != 1 || !slices.Equal(rec.got[0].Fields, []string{"stage"}) {
+		t.Fatalf("got %+v", rec.got)
+	}
+}

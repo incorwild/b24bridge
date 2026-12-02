@@ -77,6 +77,8 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | `API_TOKEN` | **обязателен**, 16+ символов (`openssl rand -hex 24`): все запросы, кроме `/healthz`, — с `Authorization: Bearer <token>` |
 | `API_TOKEN_FILE` | файл с токеном, если `API_TOKEN` не задан; по умолчанию `~/.config/b24bridge/token` (его же читают `b24bridge mcp` и плагин для Orca) |
 | `API_ALLOWED_HOSTS` | доп. значения заголовка `Host` кроме localhost, например адрес туннеля |
+| `TASKS_TIMEZONE` | часовой пояс крайних сроков, по умолчанию `Europe/Moscow` |
+| `TASKS_DEADLINE_TIME` | время крайнего срока, по умолчанию `19:00` |
 | `TASKS_POLL` | период опроса задач для событий `task.*`, по умолчанию `2m` |
 | `LOG_LEVEL` | `debug` — логировать и пропущенные служебные команды |
 
@@ -161,12 +163,13 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 ### MCP
 
 `http://127.0.0.1:3077/mcp` (streamable HTTP, тот же `API_TOKEN`). Инструменты:
-`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `propose_reply`, `drafts_list`, `mark_read`;
+`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `task_estimate`, `propose_reply`, `drafts_list`, `mark_read`;
 `send_message` — только при `AGENT_SEND_MODE=direct`.
 
 Агентам, которые запускают MCP-серверы как команду, подойдёт `b24bridge mcp`: это stdio-прокси к
-`/mcp` запущенного моста. Токен он берёт из `API_TOKEN` или файла токена, адрес — из `B24BRIDGE_URL`
-(по умолчанию `http://127.0.0.1:3000`):
+`/mcp` запущенного моста. Токен он берёт из `API_TOKEN` или файла токена. Адрес моста — из
+`B24BRIDGE_URL`, а если её нет, из первой строки `~/.config/b24bridge/url`, иначе `http://127.0.0.1:3077`
+(этот файл читает и плагин для Orca):
 
 ```json
 { "mcpServers": { "bitrix24": { "command": "b24bridge", "args": ["mcp"] } } }
@@ -225,7 +228,23 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель, не больше 200; `roles` — `responsible,accomplice,auditor,creator` |
 | GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; 404, если задачи нет или она не видна вам |
 | GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
+| POST | `/task/{id}/stage` | `{"names":["бэкенд/в работе","в работе"]}` — переносит задачу на первую из этих стадий канбана проекта |
+| GET / POST | `/task/{id}/deadline` | `?hours=12` показывает расчётный срок; `{"hours":12,"deadline":"…"}` ставит его, если срока ещё нет и дата та же |
+| GET | `/task/{id}/estimate` | оценка, предложенная агентом и ждущая вас |
 | — | `/mcp` | MCP для агентов |
+
+### Взять задачу в работу
+
+- **Стадия.** Названия сравниваются целиком, без учёта регистра, пробелов и разницы «э/е»: «в работе»
+  не совпадёт с «ФРОНТ/В РАБОТЕ». Если нужной стадии в проекте нет, задача не меняется.
+- **Крайний срок** по оценке в человеко-часах: 8 часов — рабочий день, с округлением вверх, отсчёт со
+  следующего рабочего дня, суббота и воскресенье пропускаются, праздники не учитываются. Уже стоящий
+  срок никогда не заменяется.
+- **Агент только предлагает.** `task_estimate` сохраняет оценку и шлёт событие `task.estimate`; срок
+  ставит пользователь (кнопкой в панели Orca, `POST /task/{id}/deadline`). MCP-инструмента, который
+  пишет срок, нет. Это защита от случайной или подсказанной чужим текстом записи, а не граница
+  безопасности: агент с полным доступом к компьютеру может прочитать токен API.
+- Свои изменения стадии и срока мост не возвращает вам событиями.
 
 ### События задач
 
@@ -235,7 +254,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | Событие | Когда |
 |---|---|
 | `task.created` | появилась активная задача (вам поручили, добавили соисполнителем) |
-| `task.updated` | изменились статус, срок, название, ответственный, соисполнители, приоритет или описание; список — в `fields`. `fields: ["activity"]` — в задаче что-то произошло (обычно комментарий), а push об этом не сообщил, например пока был отключён |
+| `task.updated` | изменились статус, стадия, срок, название, ответственный, соисполнители, приоритет или описание; список — в `fields`. `fields: ["activity"]` — в задаче что-то произошло (обычно комментарий), а push об этом не сообщил, например пока был отключён |
 | `task.closed` | задача ушла из активных: завершена, отклонена или отложена (смотрите `status`) |
 | `task.comment` | кто-то написал в чате задачи; текст — в `comment` |
 
@@ -243,6 +262,36 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 и опрос `tasks.task.list` по `ACTIVITY_DATE` раз в `TASKS_POLL`, который ловит остальное.
 Задача в API, MCP и событиях одна и та же: поля в snake_case (`responsible_id`, `chat_id`, `activity_date`, `my_role`, `status`, `url`), имена людей рядом с id, `description` — текст без BB-кодов. У событий в потоке растущий
 `id`: если клиент видит пропуск, ему стоит перечитать `/tasks`.
+
+## Мост на постоянно включённом компьютере (Tailscale)
+
+Мост можно держать на Mac mini, а пользоваться им с другого компьютера из той же сети Tailscale.
+Мост слушает только адрес Tailscale (не локальную сеть), трафик между устройствами шифруется
+Tailscale, а запросы без токена отклоняются. Но любое устройство вашей сети Tailscale достучится до
+порта, поэтому токен обязателен и должен лежать с правами `600`.
+
+**На Mac mini** (нужны Git, Go и Tailscale):
+
+```bash
+git clone -b feat/tasks-api https://github.com/incorwild/b24bridge.git ~/b24bridge && cd ~/b24bridge && go install ./cmd/b24bridge
+```
+
+Токен и Cookie положите на Mac mini (способ — в README плагина), затем:
+
+```bash
+~/b24bridge/deploy/macos/install.sh --portal https://example.bitrix24.ru
+```
+
+Скрипт создаёт агент launchd `com.b24bridge`: мост стартует при входе в систему, перезапускается после
+сбоя, слушает `<адрес Tailscale>:3077` и пускает запросы только с именем этой машины в сети Tailscale.
+Лог — `~/b24bridge-data/bridge.log`. Показать агент, ничего не меняя: `--print`; убрать: `--uninstall`.
+Мост должен работать только на одном компьютере для одной учётной записи.
+
+**На компьютере, где работает Orca**, один раз укажите адрес — его читают и плагин, и `b24bridge mcp`:
+
+```bash
+mkdir -p ~/.config/b24bridge && echo 'http://mac-mini.<сеть>.ts.net:3077' > ~/.config/b24bridge/url
+```
 
 ## Устройство
 

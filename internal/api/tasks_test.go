@@ -12,7 +12,7 @@ import (
 
 func TestTasksList(t *testing.T) {
 	e := newEnv(t)
-	code, out := e.do(t, "GET", "/tasks?limit=52&roles=responsible,auditor", "")
+	code, out := e.do(t, "GET", "/tasks?limit=52", "")
 	if code != 200 {
 		t.Fatalf("%d %v", code, out)
 	}
@@ -28,9 +28,19 @@ func TestTasksList(t *testing.T) {
 	e.port.mu.Lock()
 	f := e.port.taskForms[0]
 	e.port.mu.Unlock()
-	if f["filter[::SUBFILTER-ROLES][RESPONSIBLE_ID]"][0] != "54" || f["filter[::SUBFILTER-ROLES][AUDITOR]"][0] != "54" ||
-		f["filter[<REAL_STATUS]"][0] != "5" || f["filter[::SUBFILTER-ROLES][ACCOMPLICE]"] != nil {
+	if f["filter[RESPONSIBLE_ID]"][0] != "54" || f["filter[<REAL_STATUS]"][0] != "5" || f["filter[AUDITOR]"] != nil {
 		t.Fatalf("filter %v", f)
+	}
+
+	// Each role is asked on its own; the answers merge without repeats, newest
+	// activity first, and stages are named.
+	code, out = e.do(t, "GET", "/tasks?limit=200&roles=responsible,auditor", "")
+	ts = out["tasks"].([]any)
+	if code != 200 || len(ts) != 54 {
+		t.Fatalf("merged: %d tasks %d", code, len(ts))
+	}
+	if top := ts[0].(map[string]any); top["id"] != float64(900) || top["stage"] != "НОВОЕ" || top["stage_id"] != float64(214) {
+		t.Fatalf("first %v", ts[0])
 	}
 
 	if code, _ := e.do(t, "GET", "/tasks?roles=boss", ""); code != 400 {

@@ -9,6 +9,7 @@ import (
 	"fmt"
 	"io"
 	"net/http"
+	"net/url"
 	"os"
 	"path/filepath"
 	"strings"
@@ -53,6 +54,43 @@ func readToken() (string, error) {
 	return strings.TrimSpace(line), nil
 }
 
+// defaultBridgeURL is where a bridge is expected when nothing says otherwise.
+const defaultBridgeURL = "http://127.0.0.1:3077"
+
+// bridgeURL says where the bridge runs, for `b24bridge mcp` (the Orca plugin
+// reads the same file). In order: B24BRIDGE_URL, the first line of
+// API_URL_FILE (default ~/.config/b24bridge/url), "http://" + LISTEN_ADDR,
+// then the default. A bridge on another machine (a Tailscale address, say) is
+// set once in that file.
+func bridgeURL() (string, error) {
+	raw := strings.TrimSpace(os.Getenv("B24BRIDGE_URL"))
+	if raw == "" {
+		f := os.Getenv("API_URL_FILE")
+		if f == "" {
+			if h, err := os.UserHomeDir(); err == nil {
+				f = filepath.Join(h, ".config", "b24bridge", "url")
+			}
+		}
+		if b, err := os.ReadFile(f); err == nil {
+			line, _, _ := strings.Cut(string(b), "\n")
+			raw = strings.TrimSpace(line)
+		} else if !errors.Is(err, os.ErrNotExist) && f != "" && os.Getenv("API_URL_FILE") != "" {
+			return "", fmt.Errorf("read API_URL_FILE: %w", err)
+		}
+	}
+	if raw == "" {
+		raw = defaultBridgeURL
+		if a := strings.TrimSpace(os.Getenv("LISTEN_ADDR")); a != "" {
+			raw = "http://" + a
+		}
+	}
+	u, err := url.Parse(raw)
+	if err != nil || (u.Scheme != "http" && u.Scheme != "https") || u.Host == "" {
+		return "", fmt.Errorf("bridge address %q: want http://host:port", raw)
+	}
+	return strings.TrimRight(raw, "/"), nil
+}
+
 // runMCPProxy serves MCP over stdio by forwarding each JSON-RPC message to
 // the bridge's streamable HTTP endpoint. It lets agents that start MCP
 // servers as commands (Orca plugins may not put tokens in their manifest)
@@ -65,14 +103,11 @@ func runMCPProxy(in io.Reader, out io.Writer) error {
 	if token == "" {
 		return errors.New("no token: set API_TOKEN or put it in ~/.config/b24bridge/token")
 	}
-	base := os.Getenv("B24BRIDGE_URL")
-	if base == "" {
-		base = "http://127.0.0.1:3000"
-		if a := os.Getenv("LISTEN_ADDR"); a != "" {
-			base = "http://" + a
-		}
+	base, err := bridgeURL()
+	if err != nil {
+		return err
 	}
-	p := &mcpProxy{url: strings.TrimRight(base, "/") + "/mcp", token: token, out: out,
+	p := &mcpProxy{url: base + "/mcp", token: token, out: out,
 		http: &http.Client{Timeout: 5 * time.Minute}}
 
 	// tools/call may take long; run those concurrently so a slow call does

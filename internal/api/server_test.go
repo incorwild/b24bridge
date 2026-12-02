@@ -60,3 +60,26 @@ func TestGuard(t *testing.T) {
 		t.Fatalf("empty token: got %d", w.Code)
 	}
 }
+
+// Behind a forward to localhost (tailscale serve) the MCP server sees a
+// loopback connection with a tailnet Host; it must still answer.
+func TestMCPBehindLocalForward(t *testing.T) {
+	var gotHost string
+	mcp := http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { gotHost = r.Host })
+	h := (&Server{Token: token, AllowedHosts: []string{"mac-mini.example.ts.net"}, MCP: mcp}).Handler()
+	do := func(host string) int {
+		r := httptest.NewRequest("POST", "http://"+host+"/mcp", strings.NewReader("{}"))
+		r.Header.Set("Authorization", "Bearer "+token)
+		r.Header.Set("Content-Type", "application/json")
+		w := httptest.NewRecorder()
+		h.ServeHTTP(w, r)
+		return w.Code
+	}
+	if code := do("mac-mini.example.ts.net:3077"); code != 200 || gotHost != "127.0.0.1" {
+		t.Fatalf("allowed host: %d, MCP saw %q", code, gotHost)
+	}
+	gotHost = ""
+	if code := do("evil.example:3077"); code != 403 || gotHost != "" {
+		t.Fatalf("other host: %d, MCP saw %q", code, gotHost)
+	}
+}

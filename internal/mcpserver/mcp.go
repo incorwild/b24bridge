@@ -25,6 +25,10 @@ type Deps struct {
 	// DirectSend registers send_message, which posts without the user's
 	// approval. Off by default: agents get propose_reply only.
 	DirectSend bool
+	// Calendar computes task deadlines from estimates.
+	Calendar tasks.Calendar
+	// OnEstimate is told about a saved estimate proposal.
+	OnEstimate func(tasks.Estimate)
 }
 
 func Handler(d Deps) http.Handler {
@@ -70,6 +74,7 @@ func Handler(d Deps) http.Handler {
 		mcp.WithNumber("task_id", mcp.Required()),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
+	addWorkTools(s, h)
 	s.AddTool(mcp.NewTool("propose_reply",
 		mcp.WithDescription("Draft a reply on the user's behalf. The draft is sent to the user's own Bitrix24 chat; it goes to the recipient only after the user answers \"ок N\" there (or edits it with \"N: text\"). Returns the draft id."),
 		mcp.WithString("dialog_id", mcp.Required(), mcp.Description("where the reply goes, usually the inbox item's dialog_id")),

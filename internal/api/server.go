@@ -15,6 +15,7 @@ import (
 
 	"b24bridge/internal/bitrix"
 	"b24bridge/internal/inbox"
+	"b24bridge/internal/tasks"
 )
 
 type Server struct {
@@ -30,6 +31,11 @@ type Server struct {
 	MCP          http.Handler // mounted at /mcp when set
 	// Events feeds GET /events (Server-Sent Events) when set.
 	Events *Hub
+	// Calendar computes task deadlines from estimates.
+	Calendar tasks.Calendar
+	// Work writes stages and deadlines; B24 when nil. The task watcher wraps
+	// it so that the user's own changes are not reported to them.
+	Work tasks.WorkAPI
 }
 
 func (s *Server) Handler() http.Handler {
@@ -45,17 +51,21 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chat/{dialog}/read-status", s.readStatus)
 	mux.HandleFunc("GET /tasks", s.tasksList)
 	mux.HandleFunc("GET /task/{id}", s.taskGet)
+	mux.HandleFunc("POST /task/{id}/stage", s.taskStage)
+	mux.HandleFunc("GET /task/{id}/deadline", s.taskEstimate)
+	mux.HandleFunc("POST /task/{id}/deadline", s.taskSetDeadline)
 	if s.Events != nil {
 		mux.HandleFunc("GET /events", s.events)
 	}
 	if s.Inbox != nil {
 		mux.HandleFunc("GET /inbox", s.inboxList)
 		mux.HandleFunc("POST /inbox/done", s.inboxDone)
+		mux.HandleFunc("GET /task/{id}/estimate", s.taskProposal)
 		mux.HandleFunc("GET /drafts", s.draftsList)
 		mux.HandleFunc("POST /drafts", s.draftCreate)
 	}
 	if s.MCP != nil {
-		mux.Handle("/mcp", s.MCP)
+		mux.Handle("/mcp", loopbackHost(s.MCP))
 	}
 	return s.guard(mux)
 }
@@ -336,4 +346,17 @@ func (s *Server) draftCreate(w http.ResponseWriter, r *http.Request) {
 		return
 	}
 	writeJSON(w, http.StatusOK, d)
+}
+
+// loopbackHost lets a request through the MCP server's own DNS-rebinding
+// check. That check refuses any Host that is not loopback when the connection
+// came in on a loopback address, which is what `tailscale serve` (a forward to
+// localhost) produces. Our guard has already matched Host against
+// API_ALLOWED_HOSTS and checked the token, so the MCP server sees a local name.
+func loopbackHost(next http.Handler) http.Handler {
+	return http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) {
+		r2 := r.Clone(r.Context())
+		r2.Host = "127.0.0.1"
+		next.ServeHTTP(w, r2)
+	})
 }

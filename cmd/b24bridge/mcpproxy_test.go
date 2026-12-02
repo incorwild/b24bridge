@@ -125,3 +125,39 @@ func TestMCPProxyToolCallsDoNotBlock(t *testing.T) {
 		t.Fatalf("got\n%s\nwant\n%s", strings.Join(got, "\n"), strings.Join(want, "\n"))
 	}
 }
+
+func TestBridgeURL(t *testing.T) {
+	dir := t.TempDir()
+	t.Setenv("HOME", dir)
+	t.Setenv("B24BRIDGE_URL", "")
+	t.Setenv("API_URL_FILE", "")
+	t.Setenv("LISTEN_ADDR", "")
+	if u, err := bridgeURL(); err != nil || u != "http://127.0.0.1:3077" {
+		t.Fatalf("default: %q %v", u, err)
+	}
+	t.Setenv("LISTEN_ADDR", "127.0.0.1:4000")
+	if u, _ := bridgeURL(); u != "http://127.0.0.1:4000" {
+		t.Fatalf("listen addr: %q", u)
+	}
+	f := filepath.Join(dir, ".config", "b24bridge", "url")
+	_ = os.MkdirAll(filepath.Dir(f), 0o700)
+	_ = os.WriteFile(f, []byte("  http://mac-mini.example.ts.net:3077/ \nignored\n"), 0o600)
+	if u, err := bridgeURL(); err != nil || u != "http://mac-mini.example.ts.net:3077" {
+		t.Fatalf("file: %q %v", u, err)
+	}
+	t.Setenv("B24BRIDGE_URL", "https://example.test")
+	if u, _ := bridgeURL(); u != "https://example.test" {
+		t.Fatalf("env wins: %q", u)
+	}
+	for _, bad := range []string{"mac-mini:3077", "ftp://x", "http://"} {
+		t.Setenv("B24BRIDGE_URL", bad)
+		if _, err := bridgeURL(); err == nil {
+			t.Errorf("%q accepted", bad)
+		}
+	}
+	t.Setenv("B24BRIDGE_URL", "")
+	t.Setenv("API_URL_FILE", filepath.Join(dir, "missing"))
+	if u, err := bridgeURL(); err != nil || u != "http://127.0.0.1:4000" {
+		t.Fatalf("a missing explicit file is not fatal: %q %v", u, err)
+	}
+}

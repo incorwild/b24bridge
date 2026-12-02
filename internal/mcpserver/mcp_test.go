@@ -304,3 +304,23 @@ func TestToolErrors(t *testing.T) {
 		t.Fatalf("missing dialog_id should be a tool error: %s", w.Body.String())
 	}
 }
+
+func TestTaskEstimateProposesOnly(t *testing.T) {
+	h, in := newHandlerWith(t, false)
+	out := callTool(t, h, "task_estimate", `{"task_id":5314,"hours":12,"breakdown":" api 8, tests 4 "}`)
+	if out["days"] != float64(2) || out["set"] != false {
+		t.Fatalf("%v", out)
+	}
+	p, ok, err := in.Store.Estimate(t.Context(), 5314)
+	if err != nil || !ok || p.Hours != 12 || p.Note != "api 8, tests 4" {
+		t.Fatalf("saved %+v %v %v", p, ok, err)
+	}
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if strings.Contains(w.Body.String(), "task_set_deadline") || !strings.Contains(w.Body.String(), "task_estimate") {
+		t.Fatalf("tools: %s", w.Body.String())
+	}
+}

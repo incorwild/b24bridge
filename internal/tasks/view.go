@@ -24,6 +24,8 @@ type View struct {
 	ChatID        int64   `json:"chat_id"`
 	GroupID       int64   `json:"group_id,omitempty"`
 	Group         string  `json:"group,omitempty"`
+	StageID       int64   `json:"stage_id,omitempty"`
+	Stage         string  `json:"stage,omitempty"`
 	CreatedDate   string  `json:"created_date,omitempty"`
 	ChangedDate   string  `json:"changed_date,omitempty"`
 	ClosedDate    string  `json:"closed_date,omitempty"`
@@ -47,6 +49,8 @@ func ViewOf(t bitrix.Task, me int64, url string) View {
 		CreatorID:     t.CreatedBy.Int(),
 		ChatID:        t.ChatID.Int(),
 		GroupID:       t.GroupID.Int(),
+		StageID:       t.StageID.Int(),
+		Stage:         t.StageTitle,
 		CreatedDate:   t.CreatedDate,
 		ChangedDate:   t.ChangedDate,
 		ClosedDate:    t.ClosedDate,
