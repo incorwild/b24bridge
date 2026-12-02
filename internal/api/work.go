@@ -92,6 +92,14 @@ func (s *Server) taskProposal(w http.ResponseWriter, r *http.Request) {
 		writeWorkErr(w, err)
 		return
 	}
+	if !preview.CanSet {
+		// Someone set the deadline, or the task closed: the proposal is moot.
+		if err := s.Inbox.Store.DeleteEstimate(r.Context(), id); err != nil {
+			slog.Warn("tasks: forget estimate", "task_id", id, "err", err)
+		}
+		writeJSON(w, http.StatusOK, map[string]any{"estimate": nil})
+		return
+	}
 	writeJSON(w, http.StatusOK, map[string]any{"estimate": p, "preview": preview})
 }
 

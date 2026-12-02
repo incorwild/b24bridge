@@ -30,6 +30,9 @@ func (h *handlers) taskEstimate(ctx context.Context, r mcp.CallToolRequest) (*mc
 	if id <= 0 {
 		return errResult(fmt.Errorf("task_id is required"))
 	}
+	if h.d.Inbox == nil {
+		return errResult(fmt.Errorf("estimates need the inbox database, which is not available"))
+	}
 	e, err := tasks.EstimateDeadline(ctx, h.d.B24, h.d.Calendar, id, hours)
 	if err != nil {
 		return errResult(err)

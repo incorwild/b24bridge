@@ -324,3 +324,16 @@ func TestTaskEstimateProposesOnly(t *testing.T) {
 		t.Fatalf("tools: %s", w.Body.String())
 	}
 }
+
+func TestTaskEstimateWithoutInboxIsAnError(t *testing.T) {
+	h := Handler(Deps{B24: nil, Inbox: nil})
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_estimate","arguments":{"task_id":1,"hours":8}}}`
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), "inbox database") {
+		t.Fatalf("%s", w.Body.String())
+	}
+}

@@ -15,12 +15,14 @@ import (
 type Hub struct {
 	mu   sync.Mutex
 	subs map[*sub]struct{}
-	seq  int64
 }
 
 type sub struct {
 	ch    chan hubEvent
 	types map[string]bool // nil = all
+	// seq numbers the events this subscriber asked for, so a gap in the ids it
+	// sees means events were lost to it, not that others were filtered out.
+	seq int64
 }
 
 type hubEvent struct {
@@ -39,12 +41,12 @@ func (h *Hub) Publish(name string, payload any) {
 	}
 	h.mu.Lock()
 	defer h.mu.Unlock()
-	h.seq++
-	ev := hubEvent{id: h.seq, name: name, data: data}
 	for s := range h.subs {
 		if s.types != nil && !s.types[name] && !s.types[prefix(name)] {
 			continue
 		}
+		s.seq++
+		ev := hubEvent{id: s.seq, name: name, data: data}
 		select {
 		case s.ch <- ev:
 		default: // subscriber too slow; it sees the gap in ids

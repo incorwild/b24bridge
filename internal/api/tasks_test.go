@@ -123,7 +123,7 @@ func TestEventsStream(t *testing.T) {
 	case <-time.After(2 * time.Second):
 		t.Fatal("no event")
 	}
-	if want := []string{"id: 2", "event: task.updated", `data: {"task_id":5}`}; strings.Join(lines, "|") != strings.Join(want, "|") {
+	if want := []string{"id: 1", "event: task.updated", `data: {"task_id":5}`}; strings.Join(lines, "|") != strings.Join(want, "|") {
 		t.Fatalf("got %q", lines)
 	}
 
@@ -141,5 +141,27 @@ func TestTasksLimit(t *testing.T) {
 		if got := tasksLimit(r); got != want {
 			t.Errorf("%q: %d, want %d", q, got, want)
 		}
+	}
+}
+
+func TestEventIDsOfASubscriberHaveNoFalseGaps(t *testing.T) {
+	hub := NewHub()
+	only := hub.subscribe(map[string]bool{"task.*": true})
+	all := hub.subscribe(nil)
+	hub.Publish("inbox.new", 1) // not for `only`
+	hub.Publish("task.updated", 2)
+	hub.Publish("inbox.new", 3)
+	hub.Publish("task.closed", 4)
+	ids := func(s *sub) (out []int64) {
+		for len(s.ch) > 0 {
+			out = append(out, (<-s.ch).id)
+		}
+		return
+	}
+	if got := ids(only); len(got) != 2 || got[0] != 1 || got[1] != 2 {
+		t.Fatalf("filtered subscriber saw ids %v", got)
+	}
+	if got := ids(all); len(got) != 4 || got[3] != 4 {
+		t.Fatalf("unfiltered subscriber saw ids %v", got)
 	}
 }

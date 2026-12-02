@@ -77,3 +77,16 @@ func TestOwnWritesAreNotReported(t *testing.T) {
 		t.Fatalf("after failure: %+v", rec.got)
 	}
 }
+
+func TestAnnouncementsExpireAndAreCleanedUp(t *testing.T) {
+	w := newWatcher(&fakeAPI{tasks: map[int64]bitrix.Task{}}, &recorder{})
+	clock := time.Date(2026, 12, 1, 12, 0, 0, 0, time.UTC)
+	w.now = func() time.Time { return clock }
+	w.expect(1, "stage", "10")
+	w.expect(2, "stage", "20")
+	clock = clock.Add(ownTTL + time.Second)
+	w.expect(3, "stage", "30")
+	if len(w.own) != 1 || w.own[3]["stage"].value != "30" {
+		t.Fatalf("stale announcements kept: %+v", w.own)
+	}
+}

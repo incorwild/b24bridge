@@ -273,7 +273,7 @@ Tailscale, а запросы без токена отклоняются. Но л
 **На Mac mini** (нужны Git, Go и Tailscale):
 
 ```bash
-git clone -b feat/tasks-api https://github.com/incorwild/b24bridge.git ~/b24bridge && cd ~/b24bridge && go install ./cmd/b24bridge
+git clone https://github.com/incorwild/b24bridge.git ~/b24bridge && cd ~/b24bridge && go install ./cmd/b24bridge
 ```
 
 Токен и Cookie положите на Mac mini (способ — в README плагина), затем:

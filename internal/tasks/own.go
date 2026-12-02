@@ -29,10 +29,26 @@ func (w *Watcher) expect(taskID int64, field, value string) {
 	w.mu.Lock()
 	defer w.mu.Unlock()
 	w.init()
+	now := w.now()
+	for id, fields := range w.own {
+		for f, c := range fields {
+			if !now.Before(c.until) {
+				delete(fields, f)
+			}
+		}
+		if len(fields) == 0 && id != taskID {
+			delete(w.own, id)
+		}
+	}
+	for id, until := range w.quiet {
+		if !now.Before(until) {
+			delete(w.quiet, id)
+		}
+	}
 	if w.own[taskID] == nil {
 		w.own[taskID] = map[string]ownChange{}
 	}
-	w.own[taskID][field] = ownChange{value: value, until: w.now().Add(ownTTL)}
+	w.own[taskID][field] = ownChange{value: value, until: now.Add(ownTTL)}
 }
 
 func (w *Watcher) forget(taskID int64, field string) {

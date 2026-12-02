@@ -39,6 +39,16 @@ func TestStageAndDeadline(t *testing.T) {
 	if code, out := e.do(t, "GET", "/task/300/estimate", ""); code != 200 || out["estimate"] != nil {
 		t.Fatalf("a set deadline keeps no proposal: %d %v", code, out)
 	}
+	// A proposal for a task that has a deadline by now is dropped.
+	if err := e.in.Store.SaveEstimate(t.Context(), 12, 4, ""); err != nil {
+		t.Fatal(err)
+	}
+	if code, out := e.do(t, "GET", "/task/12/estimate", ""); code != 200 || out["estimate"] != nil {
+		t.Fatalf("stale proposal shown: %d %v", code, out)
+	}
+	if _, ok, _ := e.in.Store.Estimate(t.Context(), 12); ok {
+		t.Fatal("stale proposal kept")
+	}
 	// Task 12 has a deadline and is completed: nothing is written.
 	code, out = e.do(t, "POST", "/task/12/deadline", `{"hours":12}`)
 	if code != 200 || out["set"] != false {
