@@ -70,3 +70,17 @@ func TestTaskCallNotFound(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestPlainBBAndParagraphs(t *testing.T) {
+	if got := PlainBB("[p]\nGET /a\n[/p]\n[p]\n[B]x[/B] [url]https://e.x[/url]\n[/p]"); got != "GET /a\nx https://e.x" {
+		t.Fatalf("%q", got)
+	}
+	if got := paragraphs("one\ntwo\n\n\n three \r\n\r\nfour"); got != "[p]\none\ntwo\n[/p]\n[p]\nthree\n[/p]\n[p]\nfour\n[/p]" {
+		t.Fatalf("%q", got)
+	}
+	for in, want := range map[string]int64{`777`: 777, `"778"`: 778, `{"commentId":"779"}`: 779, `{"id":780}`: 780, `[]`: 0, `null`: 0} {
+		if got := commentIDOf([]byte(in)); got != want {
+			t.Errorf("%s: %d, want %d", in, got, want)
+		}
+	}
+}

@@ -63,6 +63,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /task/{id}/estimate", s.taskProposal)
 		mux.HandleFunc("GET /task/{id}/result", s.taskResultGet)
 		mux.HandleFunc("POST /task/{id}/result", s.taskResultSave)
+		mux.HandleFunc("GET /task/{id}/results", s.taskResultsList)
+		mux.HandleFunc("POST /task/{id}/results", s.taskResultsAdd)
 		mux.HandleFunc("GET /drafts", s.draftsList)
 		mux.HandleFunc("POST /drafts", s.draftCreate)
 	}

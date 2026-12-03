@@ -110,6 +110,13 @@ CREATE TABLE IF NOT EXISTS estimates (
 			return nil, err
 		}
 	}
+	for _, col := range []string{`posted_at TEXT NOT NULL DEFAULT ''`} { // written into Bitrix24's own result block
+		if _, err := db.Exec(`ALTER TABLE results ADD COLUMN ` + col); err != nil &&
+			!strings.Contains(err.Error(), "duplicate column") {
+			db.Close()
+			return nil, err
+		}
+	}
 	return &Store{db: db}, nil
 }
 

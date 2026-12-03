@@ -180,3 +180,84 @@ func (s *Server) taskResultSave(w http.ResponseWriter, r *http.Request) {
 	res, _, _ := s.Inbox.Store.Result(r.Context(), id)
 	writeJSON(w, http.StatusOK, map[string]any{"result": res})
 }
+
+// resultView is an entry of Bitrix24's own result block as the API shows it.
+type resultView struct {
+	ID        int64  `json:"id"`
+	CreatedBy int64  `json:"created_by"`
+	CreatedAt string `json:"created_at"`
+	Text      string `json:"text"`
+}
+
+// GET /task/{id}/results lists the task's own "Результат" block in Bitrix24.
+func (s *Server) taskResultsList(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(w, r, "id")
+	if !ok {
+		return
+	}
+	items, err := s.B24.TaskResults(r.Context(), id)
+	if err != nil {
+		writeWorkErr(w, err)
+		return
+	}
+	out := make([]resultView, 0, len(items))
+	for _, it := range items {
+		out = append(out, resultView{ID: it.ID.Int(), CreatedBy: it.CreatedBy.Int(), CreatedAt: it.CreatedAt, Text: bitrix.PlainBB(it.Text)})
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"results": out, "me": s.B24.UserID()})
+}
+
+// POST /task/{id}/results {"text":"…"} writes text into Bitrix24's "Результат"
+// block of the task: the saved text of the task when no text is given.
+func (s *Server) taskResultsAdd(w http.ResponseWriter, r *http.Request) {
+	id, ok := pathInt(w, r, "id")
+	if !ok {
+		return
+	}
+	var req struct {
+		Text string `json:"text"`
+	}
+	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
+		writeErr(w, http.StatusBadRequest, `body must be {"text": "…"}`)
+		return
+	}
+	text := strings.TrimSpace(req.Text)
+	if text == "" {
+		saved, found, err := s.Inbox.Store.Result(r.Context(), id)
+		if err != nil {
+			writeErr(w, http.StatusInternalServerError, err.Error())
+			return
+		}
+		if !found {
+			writeErr(w, http.StatusBadRequest, "no text: give it, or save the result of the task first")
+			return
+		}
+		text = saved.Text
+	}
+	if len([]rune(text)) > 6000 {
+		writeErr(w, http.StatusBadRequest, "text is longer than 6000 characters")
+		return
+	}
+	t, err := s.B24.TaskDetail(r.Context(), id)
+	if err != nil {
+		writeWorkErr(w, err)
+		return
+	}
+	if !t.Active() {
+		writeErr(w, http.StatusConflict, "the task is closed")
+		return
+	}
+	if saved, found, _ := s.Inbox.Store.Result(r.Context(), id); found && saved.PostedAt != "" && saved.Text == text {
+		writeErr(w, http.StatusConflict, "this text is already in the task's result block")
+		return
+	}
+	commentID, err := s.B24.AddTaskResult(r.Context(), id, text)
+	if err != nil {
+		writeB24Err(w, err)
+		return
+	}
+	if err := s.Inbox.Store.SaveResult(r.Context(), id, text, "", "user"); err == nil {
+		_ = s.Inbox.Store.MarkResultPosted(r.Context(), id)
+	}
+	writeJSON(w, http.StatusOK, map[string]any{"comment_id": commentID})
+}

@@ -92,3 +92,53 @@ func TestResultCanBeReadAndWrittenByTheUser(t *testing.T) {
 		}
 	}
 }
+
+func TestBitrixResultBlock(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.do(t, "GET", "/task/300/results", "")
+	list, _ := out["results"].([]any)
+	first, _ := list[0].(map[string]any)
+	if code != 200 || len(list) != 1 || first["text"] != "GET /menu returns building_id\nPOST /add works too" || first["created_by"] != float64(54) || out["me"] != float64(54) {
+		t.Fatalf("list: %d %v", code, out)
+	}
+	if code, out := e.do(t, "GET", "/task/301/results", ""); code != 200 || len(out["results"].([]any)) != 0 {
+		t.Fatalf("empty list: %d %v", code, out)
+	}
+
+	// Nothing to write: no text and nothing saved.
+	if code, _ := e.do(t, "POST", "/task/300/results", `{}`); code != 400 {
+		t.Fatalf("no text: %d", code)
+	}
+	// The text goes in as a comment of the task, then the comment becomes the result.
+	code, out = e.do(t, "POST", "/task/300/results", `{"text":"Первый абзац\n\nВторой: GET /menu"}`)
+	if code != 200 || out["comment_id"] != float64(777) {
+		t.Fatalf("post: %d %v", code, out)
+	}
+	w := e.port.writes
+	if len(w) != 2 || w[0] != "comment 300 [p]|Первый абзац|[/p]|[p]|Второй: GET /menu|[/p]" || w[1] != "result-from-comment 777" {
+		t.Fatalf("writes %q", w)
+	}
+	// The same text is not written twice; the saved text carries the mark.
+	if code, _ := e.do(t, "POST", "/task/300/results", `{"text":"Первый абзац\n\nВторой: GET /menu"}`); code != 409 || len(e.port.writes) != 2 {
+		t.Fatalf("twice: %d %q", code, e.port.writes)
+	}
+	if _, out := e.do(t, "GET", "/task/300/result", ""); out["result"].(map[string]any)["posted_at"] == "" {
+		t.Fatalf("not marked: %v", out)
+	}
+	// With no text in the request the saved one is used; an edit clears the mark.
+	if _, _ = e.do(t, "POST", "/task/300/result", `{"text":"Новый текст"}`); true {
+		if _, out := e.do(t, "GET", "/task/300/result", ""); out["result"].(map[string]any)["posted_at"] != nil {
+			t.Fatalf("mark stays after an edit: %v", out)
+		}
+	}
+	if code, out := e.do(t, "POST", "/task/300/results", `{}`); code != 200 || out["comment_id"] != float64(777) {
+		t.Fatalf("saved text: %d %v", code, out)
+	}
+	// A closed task refuses; so does a text that is too long.
+	if code, _ := e.do(t, "POST", "/task/12/results", `{"text":"x"}`); code != 409 {
+		t.Fatalf("closed: %d", code)
+	}
+	if code, _ := e.do(t, "POST", "/task/300/results", `{"text":"`+strings.Repeat("я", 6001)+`"}`); code != 400 {
+		t.Fatalf("long: %d", code)
+	}
+}

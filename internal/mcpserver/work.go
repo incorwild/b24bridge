@@ -38,9 +38,9 @@ const (
 // addResultTools registers task_result and task_note.
 func addResultTools(s *server.MCPServer, h *handlers) {
 	s.AddTool(mcp.NewTool("task_result",
-		mcp.WithDescription("Save what you did for the task: it appears in the \"Результат\" block of the task card in Orca, where the user can read and edit it. Call it when you finish, and again after the review with its verdict. Replaces the earlier text. Nothing is written to Bitrix24."),
+		mcp.WithDescription("Save a brief result of the task for the frontend developers: which endpoints, fields and parameters changed and how to use them (say so if the frontend needs nothing). It appears in the result block of the task card in Orca, where the user can edit it and, when it is worth it, write it into the task's own \"Результат\" in Bitrix24. Replaces the earlier text; nothing is written to Bitrix24 by this call."),
 		mcp.WithNumber("task_id", mcp.Required()),
-		mcp.WithString("summary", mcp.Required(), mcp.Description("what was done, the files, how it was checked, the reviewer's verdict, what to look at")),
+		mcp.WithString("summary", mcp.Required(), mcp.Description("the brief result for the frontend: endpoints, fields, parameters, examples; no implementation details")),
 		mcp.WithString("branch", mcp.Description("the branch with the work")),
 	), h.taskResult)
 	s.AddTool(mcp.NewTool("task_note",

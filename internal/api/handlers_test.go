@@ -97,6 +97,26 @@ func newPortal(t *testing.T) *portal {
 				items = append(items, fmt.Sprintf(`{"id":"%d","title":"T%d","status":"3","responsibleId":"54","accomplices":[],"chatId":"%d","description":"[B]x[/B] [USER=1]Ann[/USER]"}`, i, i, i*10))
 			}
 			fmt.Fprintf(w, `{"result":{"tasks":[%s]}%s,"total":53}`, strings.Join(items, ","), next)
+		case "task.commentitem.add":
+			p.mu.Lock()
+			p.writes = append(p.writes, "comment "+f.Get("taskId")+" "+strings.ReplaceAll(f.Get("fields[POST_MESSAGE]"), "\n", "|"))
+			p.mu.Unlock()
+			fmt.Fprint(w, `{"result":777}`)
+		case "tasks.task.result.addFromComment":
+			p.mu.Lock()
+			p.writes = append(p.writes, "result-from-comment "+f.Get("commentId"))
+			p.mu.Unlock()
+			if f.Get("commentId") == "778" {
+				fmt.Fprint(w, `{"error":"ACCESS_DENIED","error_description":"no rights"}`)
+				return
+			}
+			fmt.Fprint(w, `{"result":{"id":46}}`)
+		case "tasks.task.result.list":
+			if f.Get("taskId") == "301" {
+				fmt.Fprint(w, `{"result":[]}`)
+				return
+			}
+			fmt.Fprint(w, `{"result":[{"id":44,"taskId":300,"commentId":0,"createdBy":54,"createdAt":"2026-12-03T10:29:17+03:00","text":"[p]\nGET /menu returns building_id\n[/p]\n[p]\nPOST /add works too\n[/p]"}]}`)
 		case "task.stages.get":
 			if f.Get("entityId") == "30" {
 				fmt.Fprint(w, `{"result":{"220":{"ID":"220","TITLE":"В РАБОТЕ","SORT":"600"},"214":{"ID":"214","TITLE":"НОВОЕ","SORT":"300"}}}`)
