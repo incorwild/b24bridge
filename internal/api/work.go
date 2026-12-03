@@ -247,15 +247,32 @@ func (s *Server) taskResultsAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusConflict, "the task is closed")
 		return
 	}
+	// One write at a time: a double press must not post two comments.
+	s.resultMu.Lock()
+	defer s.resultMu.Unlock()
 	if saved, found, _ := s.Inbox.Store.Result(r.Context(), id); found && saved.PostedAt != "" && saved.Text == text {
 		writeErr(w, http.StatusConflict, "this text is already in the task's result block")
 		return
 	}
-	commentID, err := s.B24.AddTaskResult(r.Context(), id, text)
-	if err != nil {
+	key := strconv.FormatInt(id, 10) + "|" + text
+	commentID := s.halfDone[key]
+	if commentID == 0 {
+		var err error
+		if commentID, err = s.B24.PostResultComment(r.Context(), id, text); err != nil {
+			writeB24Err(w, err)
+			return
+		}
+	}
+	if err := s.B24.MarkResultComment(r.Context(), commentID); err != nil {
+		// The comment is there: the next try marks it rather than posting again.
+		if s.halfDone == nil {
+			s.halfDone = map[string]int64{}
+		}
+		s.halfDone[key] = commentID
 		writeB24Err(w, err)
 		return
 	}
+	delete(s.halfDone, key)
 	if err := s.Inbox.Store.SaveResult(r.Context(), id, text, "", "user"); err == nil {
 		_ = s.Inbox.Store.MarkResultPosted(r.Context(), id)
 	}

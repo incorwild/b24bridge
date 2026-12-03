@@ -101,6 +101,10 @@ func newPortal(t *testing.T) *portal {
 			p.mu.Lock()
 			p.writes = append(p.writes, "comment "+f.Get("taskId")+" "+strings.ReplaceAll(f.Get("fields[POST_MESSAGE]"), "\n", "|"))
 			p.mu.Unlock()
+			if f.Get("taskId") == "302" {
+				fmt.Fprint(w, `{"result":778}`)
+				return
+			}
 			fmt.Fprint(w, `{"result":777}`)
 		case "tasks.task.result.addFromComment":
 			p.mu.Lock()
@@ -129,8 +133,8 @@ func newPortal(t *testing.T) *portal {
 			p.mu.Unlock()
 			fmt.Fprint(w, `{"result":true}`)
 		case "tasks.task.get":
-			if f.Get("taskId") == "300" {
-				fmt.Fprint(w, `{"result":{"task":{"id":"300","status":"3","groupId":"30","stageId":"214","deadline":null}}}`)
+			if id := f.Get("taskId"); id == "300" || id == "302" {
+				fmt.Fprintf(w, `{"result":{"task":{"id":"%s","status":"3","groupId":"30","stageId":"214","deadline":null}}}`, id)
 				return
 			}
 			switch f.Get("taskId") {

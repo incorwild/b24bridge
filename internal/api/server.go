@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"b24bridge/internal/bitrix"
@@ -33,6 +34,11 @@ type Server struct {
 	Events *Hub
 	// Calendar computes task deadlines from estimates.
 	Calendar tasks.Calendar
+	// resultMu serializes writes into a task's result block, and halfDone keeps
+	// the comment of a write that was posted but not marked, by task and text,
+	// so a retry marks it instead of posting a second one.
+	resultMu sync.Mutex
+	halfDone map[string]int64
 	// Work writes stages and deadlines; B24 when nil. The task watcher wraps
 	// it so that the user's own changes are not reported to them.
 	Work tasks.WorkAPI

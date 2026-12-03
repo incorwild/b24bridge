@@ -60,32 +60,35 @@ func paragraphs(text string) string {
 	return strings.TrimSpace(b.String())
 }
 
-// AddTaskResult writes text into the task's "Результат" block: Bitrix24 makes
-// a result of a comment, so this posts the text as a comment of the task and
-// marks that comment as the result. It returns the comment's id; when only the
-// marking fails, the comment stays and the error says so.
-func (c *Client) AddTaskResult(ctx context.Context, taskID int64, text string) (commentID int64, err error) {
+// PostResultComment posts text as a comment of the task, the form Bitrix24
+// makes results from, and returns the comment's id.
+func (c *Client) PostResultComment(ctx context.Context, taskID int64, text string) (int64, error) {
 	body := paragraphs(text)
 	if body == "" {
 		return 0, fmt.Errorf("the result text is empty")
 	}
 	var raw json.RawMessage
-	err = c.Call(ctx, "task.commentitem.add", url.Values{
+	err := c.Call(ctx, "task.commentitem.add", url.Values{
 		"taskId":               {strconv.FormatInt(taskID, 10)},
 		"fields[POST_MESSAGE]": {body},
 	}, &raw)
 	if err != nil {
 		return 0, fmt.Errorf("comment: %w", err)
 	}
-	commentID = commentIDOf(raw)
-	if commentID <= 0 {
+	id := commentIDOf(raw)
+	if id <= 0 {
 		return 0, fmt.Errorf("the portal did not return the comment id (got %.100s)", raw)
 	}
-	err = c.Call(ctx, "tasks.task.result.addFromComment", url.Values{"commentId": {strconv.FormatInt(commentID, 10)}}, nil)
+	return id, nil
+}
+
+// MarkResultComment makes the comment the task's result.
+func (c *Client) MarkResultComment(ctx context.Context, commentID int64) error {
+	err := c.Call(ctx, "tasks.task.result.addFromComment", url.Values{"commentId": {strconv.FormatInt(commentID, 10)}}, nil)
 	if err != nil {
-		return commentID, fmt.Errorf("the comment %d was posted but not marked as the result: %w", commentID, err)
+		return fmt.Errorf("the comment %d was posted but not marked as the result: %w", commentID, err)
 	}
-	return commentID, nil
+	return nil
 }
 
 // commentIDOf reads the id out of a number, a numeric string or an object.

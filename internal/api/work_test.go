@@ -3,6 +3,7 @@ package api
 import (
 	"fmt"
 	"strings"
+	"sync"
 	"testing"
 )
 
@@ -140,5 +141,72 @@ func TestBitrixResultBlock(t *testing.T) {
 	}
 	if code, _ := e.do(t, "POST", "/task/300/results", `{"text":"`+strings.Repeat("я", 6001)+`"}`); code != 400 {
 		t.Fatalf("long: %d", code)
+	}
+}
+
+// A comment that was posted but could not be marked is not posted again.
+func TestHalfDoneResultIsRetriedWithoutAnotherComment(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.do(t, "POST", "/task/302/results", `{"text":"for the frontend"}`)
+	if code != 502 || !strings.Contains(fmt.Sprint(out["error"]), "ACCESS_DENIED") && !strings.Contains(fmt.Sprint(out), "was posted but not marked") {
+		t.Fatalf("first try: %d %v", code, out)
+	}
+	if code, _ := e.do(t, "POST", "/task/302/results", `{"text":"for the frontend"}`); code != 502 {
+		t.Fatalf("second try: %d", code)
+	}
+	var comments, marks int
+	for _, w := range e.port.writes {
+		if strings.HasPrefix(w, "comment 302") {
+			comments++
+		}
+		if w == "result-from-comment 778" {
+			marks++
+		}
+	}
+	if comments != 1 || marks != 2 {
+		t.Fatalf("%d comments, %d marks: %q", comments, marks, e.port.writes)
+	}
+	// Other text is a new write.
+	e.do(t, "POST", "/task/302/results", `{"text":"other text"}`)
+	n := 0
+	for _, w := range e.port.writes {
+		if strings.HasPrefix(w, "comment 302") {
+			n++
+		}
+	}
+	if n != 2 {
+		t.Fatalf("a different text must be its own comment: %q", e.port.writes)
+	}
+}
+
+func TestResultWritesDoNotOverlap(t *testing.T) {
+	e := newEnv(t)
+	var wg sync.WaitGroup
+	codes := make([]int, 4)
+	for i := range codes {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			codes[i], _ = e.do(t, "POST", "/task/300/results", `{"text":"same text pressed four times"}`)
+		}()
+	}
+	wg.Wait()
+	ok, conflict := 0, 0
+	for _, c := range codes {
+		switch c {
+		case 200:
+			ok++
+		case 409:
+			conflict++
+		}
+	}
+	comments := 0
+	for _, w := range e.port.writes {
+		if strings.HasPrefix(w, "comment 300") {
+			comments++
+		}
+	}
+	if ok != 1 || conflict != 3 || comments != 1 {
+		t.Fatalf("codes %v, %d comments", codes, comments)
 	}
 }
