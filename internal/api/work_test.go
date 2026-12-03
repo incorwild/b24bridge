@@ -72,3 +72,23 @@ func TestStageAndDeadline(t *testing.T) {
 		t.Errorf("missing task: %d", code)
 	}
 }
+
+func TestResultCanBeReadAndWrittenByTheUser(t *testing.T) {
+	e := newEnv(t)
+	if code, out := e.do(t, "GET", "/task/300/result", ""); code != 200 || out["result"] != nil {
+		t.Fatalf("empty: %d %v", code, out)
+	}
+	code, out := e.do(t, "POST", "/task/300/result", `{"text":"  done in the branch  ","branch":"kits"}`)
+	res, _ := out["result"].(map[string]any)
+	if code != 200 || res["text"] != "done in the branch" || res["by"] != "user" || res["branch"] != "kits" {
+		t.Fatalf("saved: %d %v", code, out)
+	}
+	if code, out := e.do(t, "GET", "/task/300/result", ""); code != 200 || out["result"] == nil {
+		t.Fatalf("read back: %d %v", code, out)
+	}
+	for _, body := range []string{`{"text":""}`, `{"text":"   "}`, `{"text":"` + strings.Repeat("я", 6001) + `"}`, `[]`} {
+		if code, _ := e.do(t, "POST", "/task/300/result", body); code != 400 {
+			t.Errorf("%.20s: %d", body, code)
+		}
+	}
+}

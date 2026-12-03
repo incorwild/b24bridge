@@ -109,6 +109,10 @@ func newHandler(t *testing.T) http.Handler {
 }
 
 func newHandlerWith(t *testing.T, direct bool) (http.Handler, *inbox.Inbox) {
+	return newHandlerDeps(t, direct, nil)
+}
+
+func newHandlerDeps(t *testing.T, direct bool, tune func(*Deps)) (http.Handler, *inbox.Inbox) {
 	sentMu.Lock()
 	sent, failTasks = nil, false
 	sentMu.Unlock()
@@ -126,7 +130,11 @@ func newHandlerWith(t *testing.T, direct bool) (http.Handler, *inbox.Inbox) {
 	}
 	t.Cleanup(func() { st.Close() })
 	in := inbox.New(st, c, c.UserID)
-	return Handler(Deps{B24: c, Inbox: in, DirectSend: direct}), in
+	d := Deps{B24: c, Inbox: in, DirectSend: direct}
+	if tune != nil {
+		tune(&d)
+	}
+	return Handler(d), in
 }
 
 func sentList() []string {
@@ -337,3 +345,48 @@ func TestTaskEstimateWithoutInboxIsAnError(t *testing.T) {
 		t.Fatalf("%s", w.Body.String())
 	}
 }
+
+func TestTaskResultIsSavedAndAnnounced(t *testing.T) {
+	var got []string
+	h, in := newHandlerDeps(t, false, func(d *Deps) {
+		d.OnResult = func(r inbox.Result, title string) {
+			got = append(got, fmt.Sprintf("%d|%s|%s|%s|%s", r.TaskID, title, r.Branch, r.By, r.Text))
+		}
+	})
+	callTool(t, h, "task_result", `{"task_id":5314,"summary":"  Done: api.rb, checked  ","branch":"kits-by-buildings"}`)
+	if len(got) != 1 || got[0] != "5314|Отчёт|kits-by-buildings|agent|Done: api.rb, checked" {
+		t.Fatalf("announced %q", got)
+	}
+	// A later result without a branch keeps the branch.
+	callTool(t, h, "task_result", `{"task_id":5314,"summary":"After the review: ok"}`)
+	r, ok, err := in.Store.Result(t.Context(), 5314)
+	if err != nil || !ok || r.Text != "After the review: ok" || r.Branch != "kits-by-buildings" || r.By != "agent" {
+		t.Fatalf("saved %+v %v %v", r, ok, err)
+	}
+	if err := in.Store.SaveResult(t.Context(), 5314, "my text", "", "user"); err != nil {
+		t.Fatal(err)
+	}
+	if r, _, _ := in.Store.Result(t.Context(), 5314); r.By != "user" || r.Branch != "kits-by-buildings" {
+		t.Fatalf("user edit %+v", r)
+	}
+}
+
+func TestTaskNoteGoesToTheTaskChatOncePerHalfMinute(t *testing.T) {
+	h, _ := newHandler2(t)
+	callTool(t, h, "task_note", `{"task_id":5314,"text":"ready in branch x, sent for review"}`)
+	if got := sentList(); len(got) != 1 || got[0] != "chat5986|🤖 ready in branch x, sent for review" {
+		t.Fatalf("sent %q", got)
+	}
+	// A second one at once is refused, and nothing more is sent.
+	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_note","arguments":{"task_id":5314,"text":"again"}}}`
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	r.Header.Set("Content-Type", "application/json")
+	r.Header.Set("Accept", "application/json, text/event-stream")
+	w := httptest.NewRecorder()
+	h.ServeHTTP(w, r)
+	if !strings.Contains(w.Body.String(), "a moment ago") || len(sentList()) != 1 {
+		t.Fatalf("not limited: %s %q", w.Body.String(), sentList())
+	}
+}
+
+func newHandler2(t *testing.T) (http.Handler, *inbox.Inbox) { return newHandlerWith(t, false) }

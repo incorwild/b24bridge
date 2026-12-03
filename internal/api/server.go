@@ -61,6 +61,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("GET /inbox", s.inboxList)
 		mux.HandleFunc("POST /inbox/done", s.inboxDone)
 		mux.HandleFunc("GET /task/{id}/estimate", s.taskProposal)
+		mux.HandleFunc("GET /task/{id}/result", s.taskResultGet)
+		mux.HandleFunc("POST /task/{id}/result", s.taskResultSave)
 		mux.HandleFunc("GET /drafts", s.draftsList)
 		mux.HandleFunc("POST /drafts", s.draftCreate)
 	}

@@ -163,7 +163,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 ### MCP
 
 `http://127.0.0.1:3077/mcp` (streamable HTTP, тот же `API_TOKEN`). Инструменты:
-`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `task_estimate`, `propose_reply`, `drafts_list`, `mark_read`;
+`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `task_estimate`, `task_result`, `task_note`, `propose_reply`, `drafts_list`, `mark_read`;
 `send_message` — только при `AGENT_SEND_MODE=direct`.
 
 Агентам, которые запускают MCP-серверы как команду, подойдёт `b24bridge mcp`: это stdio-прокси к
@@ -230,6 +230,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
 | POST | `/task/{id}/stage` | `{"names":["бэкенд/в работе","бэк/в работе","в работе"]}` — переносит задачу на первую из этих стадий канбана проекта |
 | GET / POST | `/task/{id}/deadline` | `?hours=12` показывает расчётный срок; `{"hours":12,"deadline":"…"}` ставит его, если срока ещё нет и дата та же |
+| GET / POST | `/task/{id}/result` | итог по задаче: что сделал агент (`task_result`) или ваш текст `{"text":"…"}`; показывается в карточке в Orca |
 | GET | `/task/{id}/estimate` | оценка, предложенная агентом и ждущая вас |
 | — | `/mcp` | MCP для агентов |
 
@@ -240,6 +241,9 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 - **Крайний срок** по оценке в человеко-часах: 8 часов — рабочий день, с округлением вверх, отсчёт со
   следующего рабочего дня, суббота и воскресенье пропускаются, праздники не учитываются. Уже стоящий
   срок никогда не заменяется.
+- **Результат и сообщения в чат задачи.** `task_result` сохраняет итог работы (он виден в карточке в Orca и
+  редактируется там), `task_note` сразу пишет в чат задачи одно короткое сообщение с пометкой «🤖», не чаще
+  раза в 30 секунд на задачу; вопросы людям по-прежнему идут через `propose_reply` с подтверждением.
 - **Агент только предлагает.** `task_estimate` сохраняет оценку и шлёт событие `task.estimate`; срок
   ставит пользователь (кнопкой в панели Orca, `POST /task/{id}/deadline`). MCP-инструмента, который
   пишет срок, нет. Это защита от случайной или подсказанной чужим текстом записи, а не граница

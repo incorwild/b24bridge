@@ -239,6 +239,9 @@ func main() {
 	}
 	mcpHandler := mcpserver.Handler(mcpserver.Deps{B24: b24, Inbox: in, DirectSend: directSend, Calendar: calendar,
 		OnEstimate: func(e tasks.Estimate) { hub.Publish("task.estimate", e) },
+		OnResult: func(r inbox.Result, title string) {
+			hub.Publish("task.result", map[string]any{"task_id": r.TaskID, "title": title, "text": r.Text, "branch": r.Branch, "by": r.By})
+		},
 	})
 
 	addr := os.Getenv("LISTEN_ADDR")

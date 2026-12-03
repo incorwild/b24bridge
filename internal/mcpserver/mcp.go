@@ -9,6 +9,7 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -29,6 +30,8 @@ type Deps struct {
 	Calendar tasks.Calendar
 	// OnEstimate is told about a saved estimate proposal.
 	OnEstimate func(tasks.Estimate)
+	// OnResult is told about a saved task result.
+	OnResult func(inbox.Result, string)
 }
 
 func Handler(d Deps) http.Handler {
@@ -36,7 +39,7 @@ func Handler(d Deps) http.Handler {
 		server.WithToolCapabilities(false),
 		server.WithInstructions(instructions),
 	)
-	h := &handlers{d}
+	h := &handlers{d: d, noteAt: map[int64]time.Time{}}
 	s.AddTool(mcp.NewTool("inbox_list",
 		mcp.WithDescription("Messages that need the user's attention: direct messages, mentions of the user, replies to the user's messages (reply_to_text is what was answered), and messages in chats of tasks where the user is responsible or accomplice. Oldest first."),
 		mcp.WithString("status", mcp.Description("new (default), done or all"), mcp.Enum("new", "done", "all")),
@@ -109,7 +112,12 @@ In a group pass inbox_id: the reply closes only that item and its sender's earli
 Close items that need no answer (thanks, FYI, service notices) or that chat_history shows the user already answered with inbox_done.
 Never invent facts, deadlines or promises; if the answer needs information you do not have, draft a short reply that asks for it or leave the item for the user.`
 
-type handlers struct{ d Deps }
+type handlers struct {
+	d Deps
+	// noteAt is when an agent last wrote to a task's chat, to stop a loop.
+	noteMu sync.Mutex
+	noteAt map[int64]time.Time
+}
 
 func errResult(err error) (*mcp.CallToolResult, error) {
 	return mcp.NewToolResultError(err.Error()), nil
