@@ -99,9 +99,9 @@ func newPortal(t *testing.T) *portal {
 			fmt.Fprintf(w, `{"result":{"tasks":[%s]}%s,"total":53}`, strings.Join(items, ","), next)
 		case "task.commentitem.add":
 			p.mu.Lock()
-			p.writes = append(p.writes, "comment "+f.Get("taskId")+" "+strings.ReplaceAll(f.Get("fields[POST_MESSAGE]"), "\n", "|"))
+			p.writes = append(p.writes, "comment "+f.Get("TASKID")+" "+strings.ReplaceAll(f.Get("FIELDS[POST_MESSAGE]"), "\n", "|"))
 			p.mu.Unlock()
-			if f.Get("taskId") == "302" {
+			if f.Get("TASKID") == "302" {
 				fmt.Fprint(w, `{"result":778}`)
 				return
 			}
