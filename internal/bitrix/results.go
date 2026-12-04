@@ -69,8 +69,8 @@ func (c *Client) PostResultComment(ctx context.Context, taskID int64, text strin
 	}
 	var raw json.RawMessage
 	err := c.Call(ctx, "task.commentitem.add", url.Values{
-		"TASKID":               {strconv.FormatInt(taskID, 10)},
-		"FIELDS[POST_MESSAGE]": {body},
+		"TASKID":                 {strconv.FormatInt(taskID, 10)},
+		"arFields[POST_MESSAGE]": {body},
 	}, &raw)
 	if err != nil {
 		return 0, fmt.Errorf("comment: %w", err)
