@@ -62,6 +62,8 @@ func fakePortal(t *testing.T) *httptest.Server {
 			fmt.Fprint(w, `{"result":{"chatId":1,"dialogId":"88","lastId":120,"counter":0}}`)
 		case "im.dialog.get":
 			fmt.Fprint(w, `{"result":{"name":"Коллега","type":"user"}}`)
+		case "task.checklistitem.getlist":
+			fmt.Fprint(w, `{"result":[{"ID":"1","PARENT_ID":0,"TITLE":"Чек-лист 1","SORT_INDEX":"0","IS_COMPLETE":"N"},{"ID":"2","PARENT_ID":"1","TITLE":"[b]пункт[/b]","SORT_INDEX":"0","IS_COMPLETE":"Y"}]}`)
 		case "tasks.task.get":
 			fmt.Fprint(w, `{"result":{"task":{"id":"5314","title":"Отчёт","responsibleId":"20","accomplices":["54"],"chatId":5986,"status":"3"}}}`)
 		case "tasks.task.list":

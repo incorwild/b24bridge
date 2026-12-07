@@ -32,6 +32,10 @@ type View struct {
 	ActivityDate  string  `json:"activity_date,omitempty"`
 	MyRole        string  `json:"my_role,omitempty"`
 	URL           string  `json:"url"`
+	// Filled for a single task only. ChecklistError says they could not be
+	// read, so that their absence is not taken for "no checklists".
+	Checklists     []CheckItem `json:"checklists,omitempty"`
+	ChecklistError string      `json:"checklist_error,omitempty"`
 }
 
 // ViewOf builds the View of t for the account me; url is the task page.

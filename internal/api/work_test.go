@@ -210,3 +210,12 @@ func TestResultWritesDoNotOverlap(t *testing.T) {
 		t.Fatalf("codes %v, %d comments", codes, comments)
 	}
 }
+
+func TestTaskHasChecklists(t *testing.T) {
+	e := newEnv(t)
+	code, out := e.do(t, "GET", "/task/300", "")
+	got := fmt.Sprint(out["checklists"])
+	if code != 200 || !strings.Contains(got, "Чек-лист 1") || !strings.Contains(got, "done:true") || !strings.Contains(got, "title:пункт") {
+		t.Fatalf("%d %v", code, out)
+	}
+}

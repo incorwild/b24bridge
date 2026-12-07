@@ -71,5 +71,7 @@ func (s *Server) taskGet(w http.ResponseWriter, r *http.Request) {
 		writeB24Err(w, err)
 		return
 	}
-	writeJSON(w, http.StatusOK, s.view(t))
+	v := s.view(t)
+	tasks.AddChecklists(r.Context(), s.B24, &v)
+	writeJSON(w, http.StatusOK, v)
 }

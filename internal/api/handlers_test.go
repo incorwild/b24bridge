@@ -132,6 +132,8 @@ func newPortal(t *testing.T) *portal {
 			p.writes = append(p.writes, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json")+" "+f.Get("id")+f.Get("taskId")+" "+f.Get("stageId")+f.Get("fields[DEADLINE]"))
 			p.mu.Unlock()
 			fmt.Fprint(w, `{"result":true}`)
+		case "task.checklistitem.getlist":
+			fmt.Fprint(w, `{"result":[{"ID":"1","PARENT_ID":0,"TITLE":"Чек-лист 1","SORT_INDEX":"0","IS_COMPLETE":"N"},{"ID":"2","PARENT_ID":"1","TITLE":"[b]пункт[/b]","SORT_INDEX":"0","IS_COMPLETE":"Y"}]}`)
 		case "tasks.task.get":
 			if id := f.Get("taskId"); id == "300" || id == "302" {
 				fmt.Fprintf(w, `{"result":{"task":{"id":"%s","status":"3","groupId":"30","stageId":"214","deadline":null}}}`, id)

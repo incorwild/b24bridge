@@ -73,7 +73,7 @@ func Handler(d Deps) http.Handler {
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.tasksList)
 	s.AddTool(mcp.NewTool("task_get",
-		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices and url. Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
+		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices, url and checklists (each with its points and whether they are done). Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
 		mcp.WithNumber("task_id", mcp.Required()),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
@@ -334,7 +334,9 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 		return errResult(err)
 	}
 	me := h.d.B24.UserID()
-	return mcp.NewToolResultStructured(tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id))), t.Title), nil
+	v := tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id)))
+	tasks.AddChecklists(ctx, h.d.B24, &v)
+	return mcp.NewToolResultStructured(v, t.Title), nil
 }
 
 func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
