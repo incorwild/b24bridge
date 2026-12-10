@@ -5,6 +5,7 @@ import (
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"reflect"
 	"strconv"
 	"strings"
 	"sync"
@@ -18,6 +19,7 @@ import (
 var (
 	sentMu    sync.Mutex
 	sent      []string
+	writes    []string // task writes: deadline, result comment, result mark
 	failTasks bool
 )
 
@@ -58,6 +60,15 @@ func fakePortal(t *testing.T) *httptest.Server {
 			sent = append(sent, r.PostForm.Get("DIALOG_ID")+"|"+r.PostForm.Get("MESSAGE"))
 			sentMu.Unlock()
 			fmt.Fprint(w, `{"result":900}`)
+		case "tasks.task.update", "task.commentitem.add", "tasks.task.result.addFromComment":
+			sentMu.Lock()
+			writes = append(writes, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json"))
+			sentMu.Unlock()
+			if strings.Contains(r.URL.Path, "commentitem") {
+				fmt.Fprint(w, `{"result":777}`)
+				return
+			}
+			fmt.Fprint(w, `{"result":true}`)
 		case "im.dialog.read":
 			fmt.Fprint(w, `{"result":{"chatId":1,"dialogId":"88","lastId":120,"counter":0}}`)
 		case "im.dialog.get":
@@ -102,6 +113,15 @@ func callTool(t *testing.T, h http.Handler, name string, args string) map[string
 	if resp.Result.IsError {
 		t.Fatalf("%s returned error: %v", name, resp.Result.Content)
 	}
+	// Agents that read only the text must get the same data.
+	if sc := resp.Result.StructuredContent; sc != nil {
+		text, _ := resp.Result.Content[0]["text"].(string)
+		var fromText map[string]any
+		_, data, _ := strings.Cut(text, "\n")
+		if err := json.Unmarshal([]byte(data), &fromText); err != nil || !reflect.DeepEqual(fromText, sc) {
+			t.Fatalf("%s: the text does not carry the data: %q", name, text)
+		}
+	}
 	return resp.Result.StructuredContent
 }
 
@@ -116,7 +136,7 @@ func newHandlerWith(t *testing.T, direct bool) (http.Handler, *inbox.Inbox) {
 
 func newHandlerDeps(t *testing.T, direct bool, tune func(*Deps)) (http.Handler, *inbox.Inbox) {
 	sentMu.Lock()
-	sent, failTasks = nil, false
+	sent, writes, failTasks = nil, nil, false
 	sentMu.Unlock()
 	srv := fakePortal(t)
 	c, err := bitrix.New(bitrix.Options{Portal: srv.URL, Cookie: "PHPSESSID=x", MinInterval: -1})
@@ -373,21 +393,22 @@ func TestTaskResultIsSavedAndAnnounced(t *testing.T) {
 	}
 }
 
-func TestTaskNoteGoesToTheTaskChatOncePerHalfMinute(t *testing.T) {
+// An agent has no way to write to a task chat on its own: it can only draft.
+func TestNoToolWritesToATaskChatWithoutApproval(t *testing.T) {
 	h, _ := newHandler2(t)
-	callTool(t, h, "task_note", `{"task_id":5314,"text":"ready in branch x, sent for review"}`)
-	if got := sentList(); len(got) != 1 || got[0] != "chat5986|🤖 ready in branch x, sent for review" {
-		t.Fatalf("sent %q", got)
-	}
-	// A second one at once is refused, and nothing more is sent.
-	body := `{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"task_note","arguments":{"task_id":5314,"text":"again"}}}`
-	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(body))
+	r := httptest.NewRequest("POST", "/mcp", strings.NewReader(`{"jsonrpc":"2.0","id":1,"method":"tools/list"}`))
 	r.Header.Set("Content-Type", "application/json")
 	r.Header.Set("Accept", "application/json, text/event-stream")
 	w := httptest.NewRecorder()
 	h.ServeHTTP(w, r)
-	if !strings.Contains(w.Body.String(), "a moment ago") || len(sentList()) != 1 {
-		t.Fatalf("not limited: %s %q", w.Body.String(), sentList())
+	list := w.Body.String()
+	if !strings.Contains(list, `"task_result"`) {
+		t.Fatalf("no tool list: %s", list)
+	}
+	for _, name := range []string{"task_note", "send_message"} {
+		if strings.Contains(list, `"`+name+`"`) {
+			t.Fatalf("%s is offered", name)
+		}
 	}
 }
 

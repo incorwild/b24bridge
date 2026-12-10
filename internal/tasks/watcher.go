@@ -42,6 +42,9 @@ type Change struct {
 	Fields []string `json:"fields,omitempty"`
 	// Comment is set for "comment": the message that arrived.
 	Comment *Comment `json:"comment,omitempty"`
+	// StageFrom is the stage the task left, when Fields has "stage"; Task.Stage
+	// is where it went. Empty when its name is not known.
+	StageFrom string `json:"stage_from,omitempty"`
 }
 
 type Comment struct {
@@ -83,6 +86,8 @@ type Watcher struct {
 type snapshot struct {
 	status, stage, deadline, title, responsible, accomplices, priority, description string
 	activity                                                                        string
+	// stageTitle names stage; it is not compared (a rename is no move).
+	stageTitle string
 }
 
 type kick struct {
@@ -112,6 +117,7 @@ func snap(t bitrix.Task) snapshot {
 		priority:    string(t.Priority),
 		description: normText(t.Description),
 		activity:    normTime(t.ActivityDate),
+		stageTitle:  t.StageTitle,
 	}
 }
 
@@ -374,6 +380,9 @@ func (w *Watcher) observe(t bitrix.Task, c *Comment, quiet bool) {
 	w.mu.Unlock()
 
 	base := Change{Task: ViewOf(t, w.Me(), w.API.TaskURL(w.Me(), id))}
+	if slices.Contains(fields, "stage") {
+		base.StageFrom = prev.stageTitle
+	}
 	emit := func(kind string, fields []string, c *Comment) {
 		ch := base
 		ch.Kind, ch.Fields, ch.Comment = kind, fields, c

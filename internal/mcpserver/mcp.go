@@ -9,7 +9,6 @@ import (
 	"net/http"
 	"strconv"
 	"strings"
-	"sync"
 	"time"
 
 	"github.com/mark3labs/mcp-go/mcp"
@@ -32,14 +31,26 @@ type Deps struct {
 	OnEstimate func(tasks.Estimate)
 	// OnResult is told about a saved task result.
 	OnResult func(inbox.Result, string)
+	// Approvals registers draft_send, draft_reject, task_deadline_set and
+	// task_result_post: the agent asks the owner in its own chat (AGENT_APPROVALS=chat).
+	Approvals bool
+	// BotName registers task_take, with which a bot in Orca records that the
+	// user gave it a task in a chat; it is the name recorded when the bot does
+	// not give its own. OnTake is told about the record.
+	BotName string
+	OnTake  func(inbox.BotLink)
+	// Work writes deadlines; B24 when nil.
+	Work tasks.WorkAPI
+	// Results writes into a task's result block; shared with the HTTP API.
+	Results *tasks.ResultPoster
 }
 
 func Handler(d Deps) http.Handler {
 	s := server.NewMCPServer("b24bridge", "0.2.0",
 		server.WithToolCapabilities(false),
-		server.WithInstructions(instructions),
+		server.WithInstructions(instructionsFor(d)),
 	)
-	h := &handlers{d: d, noteAt: map[int64]time.Time{}}
+	h := &handlers{d: d}
 	s.AddTool(mcp.NewTool("inbox_list",
 		mcp.WithDescription("Messages that need the user's attention: direct messages, mentions of the user, replies to the user's messages (reply_to_text is what was answered), and messages in chats of tasks where the user is responsible or accomplice. Oldest first."),
 		mcp.WithString("status", mcp.Description("new (default), done or all"), mcp.Enum("new", "done", "all")),
@@ -78,8 +89,12 @@ func Handler(d Deps) http.Handler {
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
 	addWorkTools(s, h)
+	proposeDesc := "Draft a reply on the user's behalf. The draft is sent to the user's own Bitrix24 chat; it goes to the recipient only after the user answers \"ок N\" there (or edits it with \"N: text\"). Returns the draft id."
+	if d.Approvals {
+		proposeDesc = "Draft a reply on the user's behalf; nothing is sent. Show the owner the draft in this chat (with whom it answers) and ask: send, change or cancel. On their choice call draft_send, or propose_reply again with their text, or draft_reject. Returns the draft id."
+	}
 	s.AddTool(mcp.NewTool("propose_reply",
-		mcp.WithDescription("Draft a reply on the user's behalf. The draft is sent to the user's own Bitrix24 chat; it goes to the recipient only after the user answers \"ок N\" there (or edits it with \"N: text\"). Returns the draft id."),
+		mcp.WithDescription(proposeDesc),
 		mcp.WithString("dialog_id", mcp.Required(), mcp.Description("where the reply goes, usually the inbox item's dialog_id")),
 		mcp.WithString("text", mcp.Required(), mcp.Description("reply text in the user's voice")),
 		mcp.WithNumber("inbox_id", mcp.Description("inbox item this answers; it is closed once the reply is sent")),
@@ -93,6 +108,16 @@ func Handler(d Deps) http.Handler {
 		mcp.WithDescription("Mark a dialog as read in Bitrix24 for the user."),
 		mcp.WithString("dialog_id", mcp.Required()),
 	), h.markRead)
+	if d.BotName != "" {
+		s.AddTool(mcp.NewTool("task_take",
+			mcp.WithDescription("Record that you work on a task, so the owner sees it in the panel. Call it once when the owner gives you a task in a chat, with your own name as Orca shows it. Writes nothing to Bitrix24."),
+			mcp.WithNumber("task_id", mcp.Required()),
+			mcp.WithString("bot", mcp.Description("your name in Orca, e.g. \"Разработчик\"; the bridge's own bot when left out")),
+		), h.taskTake)
+	}
+	if d.Approvals {
+		addApprovalTools(s, h)
+	}
 	if d.DirectSend {
 		s.AddTool(mcp.NewTool("send_message",
 			mcp.WithDescription("Send a message immediately on the user's behalf, without approval."),
@@ -105,6 +130,19 @@ func Handler(d Deps) http.Handler {
 	return server.NewStreamableHTTPServer(s, server.WithStateLess(true), server.WithDisableStreaming(true))
 }
 
+// instructionsFor tells the agent where the owner approves replies.
+func instructionsFor(d Deps) string {
+	if !d.Approvals {
+		return instructions
+	}
+	return strings.Replace(instructions, approveInSelfChat, approveHere, 1)
+}
+
+const (
+	approveInSelfChat = "Reply with propose_reply: the user approves every reply in their own chat, so write"
+	approveHere       = "Reply with propose_reply, then show the owner the draft in this chat and send it with draft_send only on their choice; write"
+)
+
 const instructions = `You work through the user's Bitrix24 messenger.
 Start with inbox_list. People often split one thought into several messages; handle all new items of a dialog together and answer once. For each dialog, read chat_history (and task_get for task chats) before deciding; if the context is not enough, page back with before_id. To look into another chat (e.g. an earlier discussion with the same person), find it with chats_list.
 Reply with propose_reply: the user approves every reply in their own chat, so write the final text, in Russian unless the conversation is in another language, in the user's voice, without mentioning that you are an AI.
@@ -114,9 +152,15 @@ Never invent facts, deadlines or promises; if the answer needs information you d
 
 type handlers struct {
 	d Deps
-	// noteAt is when an agent last wrote to a task's chat, to stop a loop.
-	noteMu sync.Mutex
-	noteAt map[int64]time.Time
+}
+
+// structured carries the data both ways: some agents (Cursor) read only the
+// text of a result, so a summary alone would leave them without the task.
+func structured(v any, summary string) *mcp.CallToolResult {
+	if data, err := json.Marshal(v); err == nil {
+		summary += "\n" + string(data)
+	}
+	return mcp.NewToolResultStructured(v, summary)
 }
 
 func errResult(err error) (*mcp.CallToolResult, error) {
@@ -132,7 +176,7 @@ func (h *handlers) inboxList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(map[string]any{"items": items, "count": len(items)},
+	return structured(map[string]any{"items": items, "count": len(items)},
 		fmt.Sprintf("%d item(s)", len(items))), nil
 }
 
@@ -229,7 +273,7 @@ func (h *handlers) chatHistory(ctx context.Context, r mcp.CallToolRequest) (*mcp
 	if len(out) > 0 {
 		res["next_before_id"] = out[0].ID
 	}
-	return mcp.NewToolResultStructured(res, fmt.Sprintf("%d message(s), has_more=%v", len(out), res["has_more"])), nil
+	return structured(res, fmt.Sprintf("%d message(s), has_more=%v", len(out), res["has_more"])), nil
 }
 
 type chatInfo struct {
@@ -295,7 +339,7 @@ func (h *handlers) chatsList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 	if warning != "" {
 		res["warning"] = warning
 	}
-	return mcp.NewToolResultStructured(res, fmt.Sprintf("%d chat(s)", len(out))), nil
+	return structured(res, fmt.Sprintf("%d chat(s)", len(out))), nil
 }
 
 // dialogArg accepts dialog_id as a string ("88", "chat5986") or a number
@@ -336,7 +380,7 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 	me := h.d.B24.UserID()
 	v := tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id)))
 	tasks.AddChecklists(ctx, h.d.B24, &v)
-	return mcp.NewToolResultStructured(v, t.Title), nil
+	return structured(v, t.Title), nil
 }
 
 func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -360,7 +404,7 @@ func (h *handlers) tasksList(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 		v.Description = "" // the list stays short; task_get has the text
 		out = append(out, v)
 	}
-	return mcp.NewToolResultStructured(map[string]any{"tasks": out, "count": len(out)}, fmt.Sprintf("%d task(s)", len(out))), nil
+	return structured(map[string]any{"tasks": out, "count": len(out)}, fmt.Sprintf("%d task(s)", len(out))), nil
 }
 
 func (h *handlers) proposeReply(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -376,7 +420,11 @@ func (h *handlers) proposeReply(ctx context.Context, r mcp.CallToolRequest) (*mc
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(d, fmt.Sprintf("Draft #%d is waiting for the user's approval in their self chat", d.ID)), nil
+	where := "in their self chat"
+	if h.d.Approvals {
+		where = "in this chat: ask them, then draft_send or draft_reject"
+	}
+	return structured(d, fmt.Sprintf("Draft #%d is waiting for the user's approval %s", d.ID, where)), nil
 }
 
 func (h *handlers) draftsList(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -384,7 +432,7 @@ func (h *handlers) draftsList(ctx context.Context, r mcp.CallToolRequest) (*mcp.
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(map[string]any{"drafts": ds}, fmt.Sprintf("%d draft(s)", len(ds))), nil
+	return structured(map[string]any{"drafts": ds}, fmt.Sprintf("%d draft(s)", len(ds))), nil
 }
 
 func (h *handlers) markRead(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -396,7 +444,7 @@ func (h *handlers) markRead(ctx context.Context, r mcp.CallToolRequest) (*mcp.Ca
 	if err != nil {
 		return errResult(err)
 	}
-	return mcp.NewToolResultStructured(res, "read"), nil
+	return structured(res, "read"), nil
 }
 
 func (h *handlers) sendMessage(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {

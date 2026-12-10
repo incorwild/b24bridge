@@ -45,14 +45,6 @@ func (c *Client) TaskStages(ctx context.Context, groupID int64) ([]Stage, error)
 	return out, nil
 }
 
-// MoveTaskStage puts a task into a kanban stage of its group.
-func (c *Client) MoveTaskStage(ctx context.Context, taskID, stageID int64) error {
-	return c.Call(ctx, "task.stages.movetask", url.Values{
-		"id":      {strconv.FormatInt(taskID, 10)},
-		"stageId": {strconv.FormatInt(stageID, 10)},
-	}, nil)
-}
-
 // SetTaskDeadline sets the task's deadline (RFC 3339).
 func (c *Client) SetTaskDeadline(ctx context.Context, taskID int64, deadline string) error {
 	return c.Call(ctx, "tasks.task.update", url.Values{

@@ -11,6 +11,7 @@ import (
 	"net/http"
 	"os"
 	"os/signal"
+	"slices"
 	"sort"
 	"strings"
 	"sync"
@@ -21,6 +22,7 @@ import (
 	"b24bridge/internal/bitrix"
 	"b24bridge/internal/inbox"
 	"b24bridge/internal/mcpserver"
+	"b24bridge/internal/orcabot"
 	"b24bridge/internal/tasks"
 	"b24bridge/internal/webhook"
 )
@@ -138,6 +140,25 @@ func main() {
 	if err != nil {
 		fatal("inbox filter", err)
 	}
+	// ORCA_BOT: the bot in Orca on this computer that tasks are handed to from
+	// the panel (orca CLI, no webhook or cloud). ORCA_BOT_EVENTS=true also
+	// sends it new tasks, moves to another stage and settled dialogs by itself;
+	// without it the user starts every chat.
+	botEvents := os.Getenv("ORCA_BOT_EVENTS") == "true"
+	var bot *orcabot.Bot
+	botName := strings.TrimSpace(os.Getenv("ORCA_BOT"))
+	if name := botName; name != "" {
+		bot = orcabot.New(name, os.Getenv("ORCA_CLI"), log)
+		bot.Workspace = os.Getenv("ORCA_WORKSPACE")
+		bot.Start(ctx)
+		go func() {
+			if err := bot.Check(ctx); err != nil {
+				log.Error("orca bot: orca CLI does not answer, events will fail", "bot", name, "err", err)
+				return
+			}
+			log.Info("orca bot: on, can send", "bot", name)
+		}()
+	}
 	// Bursts of messages in one dialog are reported once the sender pauses
 	// (inbox.batch); with INBOX_BATCH_WINDOW=0 every item goes out as inbox.new.
 	batchWindow, batchMax := 3*time.Minute, 10*time.Minute
@@ -156,6 +177,9 @@ func main() {
 		}
 	} else {
 		in.EnableBatching(ctx, batchWindow, batchMax, func(b inbox.Batch) {
+			if bot != nil && botEvents {
+				bot.Enqueue(orcabot.ForBatch(b))
+			}
 			wh.Enqueue("inbox.batch", false, map[string]any{
 				"event": "inbox.batch", "timestamp": time.Now().UTC(), "portal": b24.Host(),
 				"user_id": b24.UserID(), "payload": b,
@@ -192,6 +216,16 @@ func main() {
 		},
 		Emit: func(c tasks.Change) {
 			name := "task." + c.Kind
+			if c.Kind == tasks.KindUpdated && slices.Contains(c.Fields, "stage") {
+				// A move back ("на доработку", "Бэку") comes with what to fix,
+				// usually as checklist points.
+				tasks.AddChecklists(ctx, b24, &c.Task)
+			}
+			if bot != nil && botEvents {
+				if m, ok := orcabot.ForTask(c); ok {
+					bot.Enqueue(m)
+				}
+			}
 			log.Info("task", "event", name, "task_id", c.Task.ID, "fields", c.Fields)
 			hub.Publish(name, c)
 			wh.Enqueue(name, false, map[string]any{
@@ -233,24 +267,39 @@ func main() {
 	go func() { _ = listener.Run(ctx) }()
 
 	directSend := os.Getenv("AGENT_SEND_MODE") == "direct"
+	// AGENT_APPROVALS=chat: the agent asks the owner in its own chat (Orca) and
+	// carries out the choice with draft_send, task_deadline_set and
+	// task_result_post; drafts are no longer announced in the self chat.
+	approvals := os.Getenv("AGENT_APPROVALS") == "chat"
+	in.NoSelfChat = approvals
+	work := watcher.Track(b24)
+	results := &tasks.ResultPoster{API: b24, Store: in.Store}
 	calendar, err := tasks.ParseCalendar(os.Getenv("TASKS_TIMEZONE"), os.Getenv("TASKS_DEADLINE_TIME"))
 	if err != nil {
 		fatal("config", err)
 	}
 	mcpHandler := mcpserver.Handler(mcpserver.Deps{B24: b24, Inbox: in, DirectSend: directSend, Calendar: calendar,
+		Approvals: approvals, Work: work, Results: results,
+		BotName: botName, OnTake: func(l inbox.BotLink) { hub.Publish("task.bot", l) },
 		OnEstimate: func(e tasks.Estimate) { hub.Publish("task.estimate", e) },
 		OnResult: func(r inbox.Result, title string) {
 			hub.Publish("task.result", map[string]any{"task_id": r.TaskID, "title": title, "text": r.Text, "branch": r.Branch, "by": r.By})
 		},
 	})
 
+	var panelBot api.Bot // stays a nil interface without ORCA_BOT
+	if bot != nil {
+		panelBot = bot
+	}
+
 	addr := os.Getenv("LISTEN_ADDR")
 	if addr == "" {
-		addr = "127.0.0.1:3000"
+		addr = "127.0.0.1:3077" // where b24bridge mcp and the Orca plugin look by default
 	}
 	srv := &http.Server{
 		Addr: addr,
-		Handler: (&api.Server{B24: b24, Listener: listener, Token: token, Inbox: in, MCP: mcpHandler, Events: hub, Calendar: calendar, Work: watcher.Track(b24),
+		Handler: (&api.Server{B24: b24, Listener: listener, Token: token, Inbox: in, MCP: mcpHandler, Events: hub, Calendar: calendar, Work: work, Results: results,
+			Bot: panelBot, BotName: botName,
 			AllowedHosts: splitList(os.Getenv("API_ALLOWED_HOSTS"))}).Handler(),
 		ReadHeaderTimeout: 10 * time.Second,
 	}

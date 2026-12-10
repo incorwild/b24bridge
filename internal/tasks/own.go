@@ -2,11 +2,10 @@ package tasks
 
 import (
 	"context"
-	"strconv"
 	"time"
 )
 
-// The bridge's own writes (stage, deadline) come back from the portal like
+// The bridge's own writes (the deadline) come back from the portal like
 // anyone's change. The watcher is told about them first, so it does not report
 // the user's own action to the user.
 
@@ -23,7 +22,7 @@ type ownChange struct {
 	until time.Time
 }
 
-// expect announces that field ("stage", "deadline") of a task is about to get
+// expect announces that field ("deadline") of a task is about to get
 // value, in the form snapshots hold it.
 func (w *Watcher) expect(taskID int64, field, value string) {
 	w.mu.Lock()
@@ -63,7 +62,7 @@ func (w *Watcher) withoutOwnLocked(taskID int64, fields []string, now snapshot) 
 	t := w.now()
 	for _, f := range fields {
 		want, ok := w.own[taskID][f]
-		got := map[string]string{"stage": now.stage, "deadline": now.deadline}[f]
+		got := map[string]string{"deadline": now.deadline}[f]
 		if ok && t.Before(want.until) && want.value == got {
 			delete(w.own[taskID], f)
 			w.quiet[taskID] = t.Add(ownQuiet)
@@ -83,17 +82,8 @@ type tracked struct {
 	w *Watcher
 }
 
-func (t tracked) MoveTaskStage(ctx context.Context, taskID, stageID int64) error {
-	// Announced before the call: a poll may see the change before it returns.
-	t.w.expect(taskID, "stage", strconv.FormatInt(stageID, 10))
-	err := t.WorkAPI.MoveTaskStage(ctx, taskID, stageID)
-	if err != nil {
-		t.w.forget(taskID, "stage")
-	}
-	return err
-}
-
 func (t tracked) SetTaskDeadline(ctx context.Context, taskID int64, deadline string) error {
+	// Announced before the call: a poll may see the change before it returns.
 	t.w.expect(taskID, "deadline", normTime(deadline))
 	err := t.WorkAPI.SetTaskDeadline(ctx, taskID, deadline)
 	if err != nil {

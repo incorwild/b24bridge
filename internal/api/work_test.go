@@ -7,17 +7,13 @@ import (
 	"testing"
 )
 
-func TestStageAndDeadline(t *testing.T) {
+func TestDeadline(t *testing.T) {
 	e := newEnv(t)
-	code, out := e.do(t, "POST", "/task/300/stage", `{}`)
-	if code != 200 || out["moved"] != true || out["stage"] != "В РАБОТЕ" || out["previous"] != "НОВОЕ" {
-		t.Fatalf("stage: %d %v", code, out)
-	}
-	code, out = e.do(t, "GET", "/task/300/deadline?hours=12", "")
+	code, out := e.do(t, "GET", "/task/300/deadline?hours=12", "")
 	if code != 200 || out["days"] != float64(2) || out["can_set"] != true || out["set"] != false {
 		t.Fatalf("estimate: %d %v", code, out)
 	}
-	if len(e.port.writes) != 1 {
+	if len(e.port.writes) != 0 {
 		t.Fatalf("an estimate must not write: %v", e.port.writes)
 	}
 	if err := e.in.Store.SaveEstimate(t.Context(), 300, 12, "api"); err != nil {
@@ -30,7 +26,7 @@ func TestStageAndDeadline(t *testing.T) {
 		t.Fatalf("proposal: %d %v", code, out)
 	}
 	code, out = e.do(t, "POST", "/task/300/deadline", `{"hours":12,"deadline":"2020-01-01T19:00:00+03:00"}`)
-	if code != 200 || out["set"] != false || len(e.port.writes) != 1 {
+	if code != 200 || out["set"] != false || len(e.port.writes) != 0 {
 		t.Fatalf("stale date: %d %v", code, out)
 	}
 	code, out = e.do(t, "POST", "/task/300/deadline", fmt.Sprintf(`{"hours":12,"deadline":%q}`, preview["deadline"]))
@@ -56,18 +52,21 @@ func TestStageAndDeadline(t *testing.T) {
 		t.Fatalf("existing: %d %v", code, out)
 	}
 	w := e.port.writes
-	if len(w) != 2 || w[0] != "task.stages.movetask 300 220" || !strings.HasPrefix(w[1], "tasks.task.update 300 20") || !strings.HasSuffix(w[1], "T19:00:00+03:00") {
+	if len(w) != 1 || !strings.HasPrefix(w[0], "tasks.task.update 300 20") || !strings.HasSuffix(w[0], "T19:00:00+03:00") {
 		t.Fatalf("writes %q", w)
 	}
 	for _, c := range []struct{ method, path, body string }{
 		{"GET", "/task/300/deadline?hours=x", ""},
 		{"GET", "/task/300/deadline?hours=NaN", ""},
 		{"POST", "/task/300/deadline", `{"hours":0}`},
-		{"POST", "/task/300/stage", `[]`},
 	} {
 		if code, _ := e.do(t, c.method, c.path, c.body); code != 400 {
 			t.Errorf("%v: %d", c, code)
 		}
+	}
+	// The bridge no longer moves stages: the bots do, by their own rules.
+	if code, _ := e.do(t, "POST", "/task/300/stage", `{}`); code != 404 {
+		t.Errorf("stage route still served: %d", code)
 	}
 	if code, _ := e.do(t, "POST", "/task/404/deadline", `{"hours":1}`); code != 404 {
 		t.Errorf("missing task: %d", code)

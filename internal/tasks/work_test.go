@@ -11,64 +11,13 @@ import (
 
 type fakeWork struct {
 	task     bitrix.Task
-	stages   []bitrix.Stage
-	moved    []int64
 	deadline []string
 }
 
 func (f *fakeWork) TaskDetail(context.Context, int64) (bitrix.Task, error) { return f.task, nil }
-func (f *fakeWork) TaskStages(context.Context, int64) ([]bitrix.Stage, error) {
-	return f.stages, nil
-}
-func (f *fakeWork) MoveTaskStage(_ context.Context, _, stage int64) error {
-	f.moved = append(f.moved, stage)
-	return nil
-}
 func (f *fakeWork) SetTaskDeadline(_ context.Context, _ int64, d string) error {
 	f.deadline = append(f.deadline, d)
 	return nil
-}
-
-func stage(id, title string) bitrix.Stage {
-	return bitrix.Stage{ID: bitrix.ID(id), Title: title}
-}
-
-// Stage titles as two projects of a real portal name them.
-func TestStartStage(t *testing.T) {
-	both := []bitrix.Stage{stage("320", "ФРОНТ/В РАБОТЕ"), stage("312", "БЭКЭНД/В РАБОТЕ"), stage("308", "БЭКУ")}
-	plain := []bitrix.Stage{stage("214", "НОВОЕ"), stage("220", "В РАБОТЕ")}
-	short := []bitrix.Stage{stage("1", "БЭКУ"), stage("2", "ФРОНТ/В РАБОТЕ"), stage("3", "БЭК/В РАБОТЕ"), stage("4", "НА ТЕСТ")}
-	front := []bitrix.Stage{stage("320", "ФРОНТ/В РАБОТЕ")}
-	for _, c := range []struct {
-		name      string
-		stages    []bitrix.Stage
-		at, group string
-		status    string
-		want      []int64
-		reason    bool
-	}{
-		{"backend column", both, "308", "36", "3", []int64{312}, false},
-		{"plain column", plain, "214", "30", "2", []int64{220}, false},
-		{"short backend column", short, "1", "42", "2", []int64{3}, false},
-		{"already there", plain, "220", "30", "3", nil, true},
-		{"never the front column", front, "1", "36", "3", nil, true},
-		{"no group", plain, "0", "0", "3", nil, true},
-		{"closed", plain, "214", "30", "5", nil, true},
-	} {
-		f := &fakeWork{stages: c.stages, task: bitrix.Task{StageID: bitrix.ID(c.at), GroupID: bitrix.ID(c.group), Status: bitrix.ID(c.status)}}
-		r, err := StartStage(context.Background(), f, 1, nil)
-		if err != nil {
-			t.Fatal(c.name, err)
-		}
-		if len(f.moved) != len(c.want) || len(c.want) == 1 && f.moved[0] != c.want[0] || r.Moved != (c.want != nil) || (r.Reason != "") != c.reason {
-			t.Errorf("%s: moved %v, result %+v", c.name, f.moved, r)
-		}
-	}
-	f := &fakeWork{stages: both, task: bitrix.Task{StageID: "308", GroupID: "36", Status: "3"}}
-	r, _ := StartStage(context.Background(), f, 1, []string{"бекенд / в работе"})
-	if !r.Moved || r.Stage != "БЭКЭНД/В РАБОТЕ" || r.Previous != "БЭКУ" {
-		t.Errorf("spelling: %+v", r)
-	}
 }
 
 func TestDeadlineCalendar(t *testing.T) {

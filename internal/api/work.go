@@ -12,6 +12,16 @@ import (
 	"b24bridge/internal/tasks"
 )
 
+// poster writes into a task's result block; one is made if none was given.
+func (s *Server) poster() *tasks.ResultPoster {
+	s.posterOnce.Do(func() {
+		if s.Results == nil {
+			s.Results = &tasks.ResultPoster{API: s.B24, Store: s.Inbox.Store}
+		}
+	})
+	return s.Results
+}
+
 // work is what task changes are written through.
 func (s *Server) work() tasks.WorkAPI {
 	if s.Work != nil {
@@ -29,28 +39,6 @@ func writeWorkErr(w http.ResponseWriter, err error) {
 	default:
 		writeB24Err(w, err)
 	}
-}
-
-// POST /task/{id}/stage {"names":["бэкенд/в работе","бэк/в работе","в работе"]} moves the task
-// to the first of these stages its group has. Empty names take the defaults.
-func (s *Server) taskStage(w http.ResponseWriter, r *http.Request) {
-	id, ok := pathInt(w, r, "id")
-	if !ok {
-		return
-	}
-	var req struct {
-		Names []string `json:"names"`
-	}
-	if err := json.NewDecoder(r.Body).Decode(&req); err != nil {
-		writeErr(w, http.StatusBadRequest, `body must be {"names": ["в работе"]} or {}`)
-		return
-	}
-	res, err := tasks.StartStage(r.Context(), s.work(), id, req.Names)
-	if err != nil {
-		writeWorkErr(w, err)
-		return
-	}
-	writeJSON(w, http.StatusOK, res)
 }
 
 // GET /task/{id}/deadline?hours=12 shows what deadline an estimate gives.
@@ -221,60 +209,17 @@ func (s *Server) taskResultsAdd(w http.ResponseWriter, r *http.Request) {
 		writeErr(w, http.StatusBadRequest, `body must be {"text": "…"}`)
 		return
 	}
-	text := strings.TrimSpace(req.Text)
-	if text == "" {
-		saved, found, err := s.Inbox.Store.Result(r.Context(), id)
-		if err != nil {
-			writeErr(w, http.StatusInternalServerError, err.Error())
-			return
-		}
-		if !found {
-			writeErr(w, http.StatusBadRequest, "no text: give it, or save the result of the task first")
-			return
-		}
-		text = saved.Text
-	}
-	if len([]rune(text)) > 6000 {
-		writeErr(w, http.StatusBadRequest, "text is longer than 6000 characters")
+	commentID, err := s.poster().Post(r.Context(), id, req.Text)
+	switch {
+	case errors.Is(err, tasks.ErrConflict):
+		writeErr(w, http.StatusConflict, strings.TrimPrefix(err.Error(), tasks.ErrConflict.Error()+": "))
 		return
-	}
-	t, err := s.B24.TaskDetail(r.Context(), id)
-	if err != nil {
+	case errors.Is(err, tasks.ErrBadRequest):
+		writeErr(w, http.StatusBadRequest, strings.TrimPrefix(err.Error(), tasks.ErrBadRequest.Error()+": "))
+		return
+	case err != nil:
 		writeWorkErr(w, err)
 		return
-	}
-	if !t.Active() {
-		writeErr(w, http.StatusConflict, "the task is closed")
-		return
-	}
-	// One write at a time: a double press must not post two comments.
-	s.resultMu.Lock()
-	defer s.resultMu.Unlock()
-	if saved, found, _ := s.Inbox.Store.Result(r.Context(), id); found && saved.PostedAt != "" && saved.Text == text {
-		writeErr(w, http.StatusConflict, "this text is already in the task's result block")
-		return
-	}
-	key := strconv.FormatInt(id, 10) + "|" + text
-	commentID := s.halfDone[key]
-	if commentID == 0 {
-		var err error
-		if commentID, err = s.B24.PostResultComment(r.Context(), id, text); err != nil {
-			writeB24Err(w, err)
-			return
-		}
-	}
-	if err := s.B24.MarkResultComment(r.Context(), commentID); err != nil {
-		// The comment is there: the next try marks it rather than posting again.
-		if s.halfDone == nil {
-			s.halfDone = map[string]int64{}
-		}
-		s.halfDone[key] = commentID
-		writeB24Err(w, err)
-		return
-	}
-	delete(s.halfDone, key)
-	if err := s.Inbox.Store.SaveResult(r.Context(), id, text, "", "user"); err == nil {
-		_ = s.Inbox.Store.MarkResultPosted(r.Context(), id)
 	}
 	writeJSON(w, http.StatusOK, map[string]any{"comment_id": commentID})
 }

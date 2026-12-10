@@ -127,9 +127,9 @@ func newPortal(t *testing.T) *portal {
 				return
 			}
 			fmt.Fprint(w, `{"result":[]}`)
-		case "task.stages.movetask", "tasks.task.update":
+		case "tasks.task.update":
 			p.mu.Lock()
-			p.writes = append(p.writes, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json")+" "+f.Get("id")+f.Get("taskId")+" "+f.Get("stageId")+f.Get("fields[DEADLINE]"))
+			p.writes = append(p.writes, strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json")+" "+f.Get("id")+f.Get("taskId")+" "+f.Get("fields[DEADLINE]"))
 			p.mu.Unlock()
 			fmt.Fprint(w, `{"result":true}`)
 		case "task.checklistitem.getlist":

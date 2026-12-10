@@ -34,7 +34,11 @@ type Inbox struct {
 	Me       func() int64
 	Filter   Filter     // what never reaches the agent
 	OnNew    func(Item) // e.g. webhook "inbox.new"
-	Log      *slog.Logger
+	// NoSelfChat: drafts are not announced in the user's self chat and their
+	// outcome is not reported there; the agent asks the user in its own chat
+	// and sends with the approval tools. "ок N" in the self chat still works.
+	NoSelfChat bool
+	Log        *slog.Logger
 
 	queue chan bitrix.Event
 	batch *Batcher
@@ -373,13 +377,25 @@ var (
 func (in *Inbox) selfDialog() string { return strconv.FormatInt(in.Me(), 10) }
 
 func (in *Inbox) notify(ctx context.Context, text string) {
+	if in.NoSelfChat {
+		in.Log.Info("inbox: not in the self chat", "text", excerpt(text, 200))
+		return
+	}
 	if _, err := in.Portal.SendMessage(ctx, in.selfDialog(), text); err != nil {
 		in.Log.Error("inbox: notify self chat", "err", err)
 	}
 }
 
-// command handles the user's own messages in the self chat.
+// command handles the user's own messages in the self chat. A draft that is
+// gone is already reported there, so it is not an error of the message.
 func (in *Inbox) command(ctx context.Context, raw string) error {
+	if err := in.selfCommand(ctx, raw); !errors.Is(err, ErrNoDraft) {
+		return err
+	}
+	return nil
+}
+
+func (in *Inbox) selfCommand(ctx context.Context, raw string) error {
 	text := html.UnescapeString(PlainText(raw))
 	// For "N: text" keep the user's own formatting (BB-codes) in the reply.
 	rawText := html.UnescapeString(raw)
@@ -425,14 +441,18 @@ func (in *Inbox) ProposeReply(ctx context.Context, dialogID, text string, inboxI
 	return d, nil
 }
 
+// ErrNoDraft: the draft does not exist or is not waiting any more.
+var ErrNoDraft = errors.New("the draft is not found or was already handled")
+
 // Approve sends a pending draft (with newText if given) and confirms it.
 func (in *Inbox) Approve(ctx context.Context, id int64, newText string) error {
 	ok, err := in.Store.MoveDraft(ctx, id, "pending", "sending", newText, "", 0)
-	if err != nil || !ok {
-		if err == nil {
-			in.notify(ctx, fmt.Sprintf("⚠️ Черновик #%d не найден или уже обработан.", id))
-		}
+	if err != nil {
 		return err
+	}
+	if !ok {
+		in.notify(ctx, fmt.Sprintf("⚠️ Черновик #%d не найден или уже обработан.", id))
+		return ErrNoDraft
 	}
 	d, err := in.Store.GetDraft(ctx, id)
 	if err != nil {
@@ -492,9 +512,10 @@ func (in *Inbox) Reject(ctx context.Context, id int64) error {
 	if err != nil {
 		return err
 	}
-	if ok {
-		in.notify(ctx, fmt.Sprintf("✖ #%d отменён.", id))
+	if !ok {
+		return ErrNoDraft
 	}
+	in.notify(ctx, fmt.Sprintf("✖ #%d отменён.", id))
 	return nil
 }
 

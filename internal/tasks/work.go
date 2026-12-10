@@ -1,5 +1,4 @@
-// What happens when the user takes a task into work: the kanban stage, and a
-// deadline computed from an estimate in hours.
+// A task's deadline computed from an estimate in hours.
 package tasks
 
 import (
@@ -7,98 +6,19 @@ import (
 	"errors"
 	"fmt"
 	"math"
-	"strings"
 	"time"
 
 	"b24bridge/internal/bitrix"
 )
 
-// DefaultWorkStages are tried in order against a group's stage titles.
-//
-// The portal's projects name the backend column "БЭКЭНД/В РАБОТЕ" or
-// "БЭК/В РАБОТЕ", and some have only "В РАБОТЕ".
-var DefaultWorkStages = []string{"бэкенд/в работе", "бэк/в работе", "в работе"}
-
-// WorkAPI is what taking a task into work needs from the Bitrix24 client.
+// WorkAPI is what setting a deadline needs from the Bitrix24 client.
 type WorkAPI interface {
 	TaskDetail(ctx context.Context, taskID int64) (bitrix.Task, error)
-	TaskStages(ctx context.Context, groupID int64) ([]bitrix.Stage, error)
-	MoveTaskStage(ctx context.Context, taskID, stageID int64) error
 	SetTaskDeadline(ctx context.Context, taskID int64, deadline string) error
 }
 
 // ErrBadRequest marks a refusal caused by what was asked.
 var ErrBadRequest = errors.New("bad request")
-
-// stageKey compares titles the way people write them: "БЭКЭНД/В РАБОТЕ" and
-// "бекенд / в работе" are the same stage.
-func stageKey(s string) string {
-	s = strings.NewReplacer("ё", "е", "э", "е").Replace(strings.ToLower(s))
-	return strings.Join(strings.Fields(s), "")
-}
-
-// PickStage returns the first of names that a stage is titled, in the order of
-// names. Only whole titles match: "в работе" never picks "фронт/в работе".
-func PickStage(stages []bitrix.Stage, names []string) (bitrix.Stage, bool) {
-	for _, n := range names {
-		for _, s := range stages {
-			if stageKey(n) != "" && stageKey(s.Title) == stageKey(n) {
-				return s, true
-			}
-		}
-	}
-	return bitrix.Stage{}, false
-}
-
-type StageResult struct {
-	Moved bool `json:"moved"`
-	// Stage the task is in afterwards; empty when unknown.
-	Stage    string `json:"stage,omitempty"`
-	Previous string `json:"previous,omitempty"`
-	// Reason says why nothing was moved.
-	Reason string `json:"reason,omitempty"`
-}
-
-// StartStage moves the task to the work stage of its group.
-func StartStage(ctx context.Context, api WorkAPI, taskID int64, names []string) (StageResult, error) {
-	if len(names) == 0 {
-		names = DefaultWorkStages
-	}
-	t, err := api.TaskDetail(ctx, taskID)
-	if err != nil {
-		return StageResult{}, err
-	}
-	if !t.Active() {
-		return StageResult{Reason: "задача не активна"}, nil
-	}
-	if t.GroupID.Int() <= 0 {
-		return StageResult{Reason: "у задачи нет проекта, а значит и стадий"}, nil
-	}
-	stages, err := api.TaskStages(ctx, t.GroupID.Int())
-	if err != nil {
-		return StageResult{}, err
-	}
-	var current string
-	var titles []string
-	for _, s := range stages {
-		titles = append(titles, s.Title)
-		if s.ID.Int() == t.StageID.Int() {
-			current = s.Title
-		}
-	}
-	want, ok := PickStage(stages, names)
-	if !ok {
-		return StageResult{Stage: current, Reason: fmt.Sprintf("в проекте нет стадии «%s»; есть: %s",
-			strings.Join(names, "» или «"), strings.Join(titles, ", "))}, nil
-	}
-	if want.ID.Int() == t.StageID.Int() {
-		return StageResult{Stage: want.Title, Reason: "уже на этой стадии"}, nil
-	}
-	if err := api.MoveTaskStage(ctx, taskID, want.ID.Int()); err != nil {
-		return StageResult{}, err
-	}
-	return StageResult{Moved: true, Stage: want.Title, Previous: current}, nil
-}
 
 // HoursPerDay turns an estimate into working days.
 const HoursPerDay = 8

@@ -364,15 +364,26 @@ func TestCheckSkipsTaskThatIsGone(t *testing.T) {
 func TestStageChangeIsReported(t *testing.T) {
 	ctx := context.Background()
 	a := task(1, 3, me, "a")
-	a.StageID = "310"
+	a.StageID, a.StageTitle = "310", "ФРОНТ/В РАБОТЕ"
 	api := &fakeAPI{tasks: map[int64]bitrix.Task{1: a}}
 	rec := &recorder{}
 	w := newWatcher(api, rec)
 	_ = w.Seed(ctx)
-	a.StageID = "308"
+	a.StageID, a.StageTitle = "308", "На доработку"
 	api.set(a)
 	_ = w.pollSince(ctx, time.Now())
 	if len(rec.got) != 1 || !slices.Equal(rec.got[0].Fields, []string{"stage"}) {
 		t.Fatalf("got %+v", rec.got)
+	}
+	// Where it came from tells whom a move back is for.
+	if c := rec.got[0]; c.StageFrom != "ФРОНТ/В РАБОТЕ" || c.Task.Stage != "На доработку" {
+		t.Fatalf("from %q to %q", c.StageFrom, c.Task.Stage)
+	}
+	// A renamed stage is not a move.
+	a.StageTitle = "НА ДОРАБОТКУ"
+	api.set(a)
+	_ = w.pollSince(ctx, time.Now())
+	if len(rec.got) != 1 {
+		t.Fatalf("a rename was reported: %+v", rec.got[1:])
 	}
 }

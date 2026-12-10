@@ -32,14 +32,16 @@ type Server struct {
 	MCP          http.Handler // mounted at /mcp when set
 	// Events feeds GET /events (Server-Sent Events) when set.
 	Events *Hub
+	// Bot takes tasks handed over with POST /task/{id}/bot; BotName is its name.
+	Bot     Bot
+	BotName string
 	// Calendar computes task deadlines from estimates.
 	Calendar tasks.Calendar
-	// resultMu serializes writes into a task's result block, and halfDone keeps
-	// the comment of a write that was posted but not marked, by task and text,
-	// so a retry marks it instead of posting a second one.
-	resultMu sync.Mutex
-	halfDone map[string]int64
-	// Work writes stages and deadlines; B24 when nil. The task watcher wraps
+	// Results writes into a task's result block; shared with the MCP tools
+	// so that the same text is never posted twice. Made on first use if nil.
+	Results    *tasks.ResultPoster
+	posterOnce sync.Once
+	// Work writes deadlines; B24 when nil. The task watcher wraps
 	// it so that the user's own changes are not reported to them.
 	Work tasks.WorkAPI
 }
@@ -57,7 +59,6 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chat/{dialog}/read-status", s.readStatus)
 	mux.HandleFunc("GET /tasks", s.tasksList)
 	mux.HandleFunc("GET /task/{id}", s.taskGet)
-	mux.HandleFunc("POST /task/{id}/stage", s.taskStage)
 	mux.HandleFunc("GET /task/{id}/deadline", s.taskEstimate)
 	mux.HandleFunc("POST /task/{id}/deadline", s.taskSetDeadline)
 	if s.Events != nil {
@@ -71,6 +72,8 @@ func (s *Server) Handler() http.Handler {
 		mux.HandleFunc("POST /task/{id}/result", s.taskResultSave)
 		mux.HandleFunc("GET /task/{id}/results", s.taskResultsList)
 		mux.HandleFunc("POST /task/{id}/results", s.taskResultsAdd)
+		mux.HandleFunc("GET /bot", s.botInfo)
+		mux.HandleFunc("POST /task/{id}/bot", s.taskToBot)
 		mux.HandleFunc("GET /drafts", s.draftsList)
 		mux.HandleFunc("POST /drafts", s.draftCreate)
 	}
