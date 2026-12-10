@@ -1,10 +1,13 @@
 package mcpserver
 
 import (
+	"encoding/base64"
 	"encoding/json"
 	"fmt"
 	"net/http"
 	"net/http/httptest"
+	"os"
+	"path/filepath"
 	"reflect"
 	"strconv"
 	"strings"
@@ -30,6 +33,18 @@ func fakePortal(t *testing.T) *httptest.Server {
 	mux.HandleFunc("/online/", func(w http.ResponseWriter, r *http.Request) {
 		fmt.Fprint(w, `BX.message({'bitrix_sessid':'abc123','USER_ID':'54'})`)
 	})
+	mux.HandleFunc("/rest/download.json", func(w http.ResponseWriter, r *http.Request) {
+		http.Redirect(w, r, "/storage/501", http.StatusFound)
+	})
+	mux.HandleFunc("/storage/501", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "application/octet-stream")
+		w.Header().Set("Content-Disposition", `attachment; filename*=UTF-8''%D0%A2%D0%97.txt`)
+		fmt.Fprint(w, "сделать API")
+	})
+	mux.HandleFunc("/disk/downloadFile/502/", func(w http.ResponseWriter, r *http.Request) {
+		w.Header().Set("Content-Type", "image/png")
+		w.Write(pngPixel)
+	})
 	mux.HandleFunc("/rest/", func(w http.ResponseWriter, r *http.Request) {
 		_ = r.ParseForm()
 		switch strings.TrimSuffix(strings.TrimPrefix(r.URL.Path, "/rest/"), ".json") {
@@ -46,11 +61,17 @@ func fakePortal(t *testing.T) *httptest.Server {
 				if id%3 == 0 {
 					author = 54
 				}
+				params := map[string]any{}
+				if id == 120 {
+					params["FILE_ID"] = []string{"502"}
+				}
 				msgs = append(msgs, map[string]any{"id": id, "author_id": author, "date": "2026-11-20T10:00:00+03:00",
-					"text": fmt.Sprintf("m%d [b]x[/b]", id), "params": map[string]any{}})
+					"text": fmt.Sprintf("m%d [b]x[/b]", id), "params": params})
 			}
+			// The portal sends files as an object keyed by id.
 			json.NewEncoder(w).Encode(map[string]any{"result": map[string]any{"chat_id": 1, "messages": msgs,
-				"users": []map[string]any{{"id": 88, "name": "Коллега"}, {"id": 54, "name": "Я"}}}})
+				"users": []map[string]any{{"id": 88, "name": "Коллега"}, {"id": 54, "name": "Я"}},
+				"files": map[string]any{"502": map[string]any{"id": 502, "name": "скрин.png", "type": "image", "size": 68}}}})
 		case "im.recent.list":
 			fmt.Fprint(w, `{"result":{"items":[
 			 {"id":"88","type":"user","title":"Коллега Иванов","counter":2,"message":{"id":120,"text":"[b]привет[/b]","date":"2026-11-20T10:00:00+03:00","author_id":88}},
@@ -76,7 +97,22 @@ func fakePortal(t *testing.T) *httptest.Server {
 		case "task.checklistitem.getlist":
 			fmt.Fprint(w, `{"result":[{"ID":"1","PARENT_ID":0,"TITLE":"Чек-лист 1","SORT_INDEX":"0","IS_COMPLETE":"N"},{"ID":"2","PARENT_ID":"1","TITLE":"[b]пункт[/b]","SORT_INDEX":"0","IS_COMPLETE":"Y"}]}`)
 		case "tasks.task.get":
-			fmt.Fprint(w, `{"result":{"task":{"id":"5314","title":"Отчёт","responsibleId":"20","accomplices":["54"],"chatId":5986,"status":"3"}}}`)
+			fmt.Fprint(w, `{"result":{"task":{"id":"5314","title":"Отчёт","responsibleId":"20","accomplices":["54"],"chatId":5986,"status":"3","ufTaskWebdavFiles":["11"]}}}`)
+		case "disk.attachedObject.get":
+			fmt.Fprint(w, `{"result":{"ID":"11","OBJECT_ID":"501","NAME":"ТЗ.txt","SIZE":"12","CREATED_BY":"20","CREATE_TIME":"2026-11-20T09:00:00+03:00"}}`)
+		case "im.disk.folder.get":
+			fmt.Fprint(w, `{"result":{"ID":77}}`)
+		case "disk.folder.getchildren":
+			fmt.Fprint(w, `{"result":[{"ID":"502","NAME":"скрин.png","TYPE":"file","SIZE":"68","CREATED_BY":"88"},{"ID":"9","NAME":"папка","TYPE":"folder"},{"ID":"501","NAME":"ТЗ.txt","TYPE":"file"}]}`)
+		case "disk.file.get":
+			switch r.PostForm.Get("id") {
+			case "501":
+				fmt.Fprintf(w, `{"result":{"ID":"501","NAME":"ТЗ.txt","SIZE":"12","DOWNLOAD_URL":"http://%s/rest/download.json?token=x"}}`, r.Host)
+			case "502":
+				fmt.Fprint(w, `{"result":{"ID":"502","NAME":"скрин.png","SIZE":"68","DOWNLOAD_URL":"https://elsewhere.example/x"}}`)
+			default:
+				fmt.Fprint(w, `{"error":"ERROR_NOT_FOUND","error_description":"no file"}`)
+			}
 		case "tasks.task.list":
 			if failTasks {
 				fmt.Fprint(w, `{"error":"ACCESS_DENIED","error_description":"tasks off"}`)
@@ -413,3 +449,44 @@ func TestNoToolWritesToATaskChatWithoutApproval(t *testing.T) {
 }
 
 func newHandler2(t *testing.T) (http.Handler, *inbox.Inbox) { return newHandlerWith(t, false) }
+
+// pngPixel is a 1×1 PNG.
+var pngPixel, _ = base64.StdEncoding.DecodeString("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mNk+M9QDwADhgGAWjR9awAAAABJRU5ErkJggg==")
+
+func TestTaskFilesAndFileGet(t *testing.T) {
+	dir := t.TempDir()
+	h, _ := newHandlerDeps(t, false, func(d *Deps) { d.FilesDir = dir })
+
+	res := callTool(t, h, "task_get", `{"task_id": 5314}`)
+	files, _ := res["files"].([]any)
+	if len(files) != 2 || res["files_error"] != nil {
+		t.Fatalf("files: %v (error %v)", res["files"], res["files_error"])
+	}
+	first, second := files[0].(map[string]any), files[1].(map[string]any)
+	if first["id"] != 501.0 || first["from"] != "task" || first["name"] != "ТЗ.txt" || second["id"] != 502.0 || second["from"] != "chat" {
+		t.Fatalf("files: %v", files)
+	}
+
+	// A text file: saved, and its text in the result.
+	res = callTool(t, h, "file_get", `{"file_id": 501}`)
+	if res["text"] != "сделать API" || res["name"] != "ТЗ.txt" || res["content_type"] != "text/plain" {
+		t.Fatalf("file_get 501: %v", res)
+	}
+	data, err := os.ReadFile(filepath.Join(dir, "501", "ТЗ.txt"))
+	if err != nil || string(data) != "сделать API" || res["path"] != filepath.Join(dir, "501", "ТЗ.txt") {
+		t.Fatalf("saved file: %q %v %v", data, err, res["path"])
+	}
+
+	// A link off the portal is not followed; the portal's download page is.
+	res = callTool(t, h, "file_get", `{"file_id": 502}`)
+	if res["content_type"] != "image/png" || res["size"] != float64(len(pngPixel)) || res["text"] != nil {
+		t.Fatalf("file_get 502: %v", res)
+	}
+
+	// chat_history lists a message's files.
+	res = callTool(t, h, "chat_history", `{"dialog_id": "88", "limit": 1}`)
+	msg := res["messages"].([]any)[0].(map[string]any)
+	if fmt.Sprint(msg["files"]) != "[map[id:502 name:скрин.png size:68 type:image]]" {
+		t.Fatalf("message files: %v", msg["files"])
+	}
+}

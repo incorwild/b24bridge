@@ -279,7 +279,7 @@ func main() {
 		fatal("config", err)
 	}
 	mcpHandler := mcpserver.Handler(mcpserver.Deps{B24: b24, Inbox: in, DirectSend: directSend, Calendar: calendar,
-		Approvals: approvals, Work: work, Results: results,
+		Approvals: approvals, Work: work, Results: results, FilesDir: os.Getenv("FILES_DIR"),
 		BotName: botName, OnTake: func(l inbox.BotLink) { hub.Publish("task.bot", l) },
 		OnEstimate: func(e tasks.Estimate) { hub.Publish("task.estimate", e) },
 		OnResult: func(r inbox.Result, title string) {

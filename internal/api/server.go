@@ -59,6 +59,7 @@ func (s *Server) Handler() http.Handler {
 	mux.HandleFunc("GET /chat/{dialog}/read-status", s.readStatus)
 	mux.HandleFunc("GET /tasks", s.tasksList)
 	mux.HandleFunc("GET /task/{id}", s.taskGet)
+	mux.HandleFunc("GET /file/{id}", s.fileGet)
 	mux.HandleFunc("GET /task/{id}/deadline", s.taskEstimate)
 	mux.HandleFunc("POST /task/{id}/deadline", s.taskSetDeadline)
 	if s.Events != nil {

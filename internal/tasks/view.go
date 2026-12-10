@@ -36,6 +36,10 @@ type View struct {
 	// read, so that their absence is not taken for "no checklists".
 	Checklists     []CheckItem `json:"checklists,omitempty"`
 	ChecklistError string      `json:"checklist_error,omitempty"`
+	// Files of the task and its chat (single task only); FilesError says
+	// which could not be read.
+	Files      []FileRef `json:"files,omitempty"`
+	FilesError string    `json:"files_error,omitempty"`
 }
 
 // ViewOf builds the View of t for the account me; url is the task page.

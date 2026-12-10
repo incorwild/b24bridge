@@ -43,6 +43,8 @@ type Deps struct {
 	Work tasks.WorkAPI
 	// Results writes into a task's result block; shared with the HTTP API.
 	Results *tasks.ResultPoster
+	// FilesDir is where file_get saves files; the user cache dir when empty.
+	FilesDir string
 }
 
 func Handler(d Deps) http.Handler {
@@ -63,7 +65,7 @@ func Handler(d Deps) http.Handler {
 		mcp.WithString("ids", mcp.Required(), mcp.Description("comma-separated inbox item ids, e.g. \"3,4\"")),
 	), h.inboxDone)
 	s.AddTool(mcp.NewTool("chat_history",
-		mcp.WithDescription("Read a dialog's messages, oldest first. Returns the latest `limit` messages; to read further back, call again with before_id = next_before_id from the previous result (while has_more is true). Works for any dialog the user can see, not only inbox ones."),
+		mcp.WithDescription("Read a dialog's messages, oldest first. Returns the latest `limit` messages; to read further back, call again with before_id = next_before_id from the previous result (while has_more is true). Works for any dialog the user can see, not only inbox ones. A message's files are listed with ids for file_get."),
 		mcp.WithString("dialog_id", mcp.Required(), mcp.Description("user id (\"88\") for a private chat, \"chat5986\" for a group or task chat; from inbox_list or chats_list")),
 		mcp.WithNumber("limit", mcp.Description("messages to return, default 30, max 200")),
 		mcp.WithNumber("before_id", mcp.Description("return messages older than this message id (paging)")),
@@ -84,11 +86,12 @@ func Handler(d Deps) http.Handler {
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.tasksList)
 	s.AddTool(mcp.NewTool("task_get",
-		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices, url and checklists (each with its points and whether they are done). Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
+		mcp.WithDescription("One task with its description (plain text), status, deadline, responsible, accomplices, url, checklists (each with its points and whether they are done) and files: attached to the task (from \"task\") and sent to its chat (from \"chat\"); download one with file_get. Its discussion is the task chat: chat_history with dialog_id \"chat<chatId>\"."),
 		mcp.WithNumber("task_id", mcp.Required()),
 		mcp.WithReadOnlyHintAnnotation(true),
 	), h.taskGet)
 	addWorkTools(s, h)
+	addFileTools(s, h)
 	proposeDesc := "Draft a reply on the user's behalf. The draft is sent to the user's own Bitrix24 chat; it goes to the recipient only after the user answers \"ок N\" there (or edits it with \"N: text\"). Returns the draft id."
 	if d.Approvals {
 		proposeDesc = "Draft a reply on the user's behalf; nothing is sent. Show the owner the draft in this chat (with whom it answers) and ask: send, change or cancel. On their choice call draft_send, or propose_reply again with their text, or draft_reject. Returns the draft id."
@@ -201,12 +204,21 @@ func (h *handlers) inboxDone(ctx context.Context, r mcp.CallToolRequest) (*mcp.C
 }
 
 type histMsg struct {
-	ID     int64  `json:"id"`
-	Author string `json:"author"`
-	FromMe bool   `json:"from_me,omitempty"`
-	System bool   `json:"system,omitempty"`
-	Date   string `json:"date"`
-	Text   string `json:"text"`
+	ID     int64     `json:"id"`
+	Author string    `json:"author"`
+	FromMe bool      `json:"from_me,omitempty"`
+	System bool      `json:"system,omitempty"`
+	Date   string    `json:"date"`
+	Text   string    `json:"text"`
+	Files  []msgFile `json:"files,omitempty"`
+}
+
+// msgFile is a file sent with a message; file_get downloads it by id.
+type msgFile struct {
+	ID   int64  `json:"id"`
+	Name string `json:"name"`
+	Type string `json:"type,omitempty"`
+	Size int64  `json:"size,omitempty"`
 }
 
 func (h *handlers) chatHistory(ctx context.Context, r mcp.CallToolRequest) (*mcp.CallToolResult, error) {
@@ -226,6 +238,7 @@ func (h *handlers) chatHistory(ctx context.Context, r mcp.CallToolRequest) (*mcp
 	var (
 		msgs  []bitrix.HistoryMessage
 		users = map[int64]string{}
+		files = map[int64]msgFile{}
 		more  = true
 	)
 	for len(msgs) < limit && more {
@@ -235,6 +248,9 @@ func (h *handlers) chatHistory(ctx context.Context, r mcp.CallToolRequest) (*mcp
 		}
 		for _, u := range hist.Users {
 			users[u.ID.Int()] = u.Name
+		}
+		for _, f := range hist.Files {
+			files[f.ID.Int()] = msgFile{ID: f.ID.Int(), Name: f.Name, Type: f.Type, Size: f.Size.Int()}
 		}
 		if len(hist.Messages) == 0 {
 			more = false
@@ -266,8 +282,16 @@ func (h *handlers) chatHistory(ctx context.Context, r mcp.CallToolRequest) (*mcp
 		if m.AuthorID == 0 {
 			name = "system"
 		}
-		out = append(out, histMsg{ID: m.ID, Author: name, FromMe: m.AuthorID == me, System: m.AuthorID == 0,
-			Date: m.Date, Text: inbox.MessageText(m.Text, m.Params)})
+		hm := histMsg{ID: m.ID, Author: name, FromMe: m.AuthorID == me, System: m.AuthorID == 0,
+			Date: m.Date, Text: inbox.MessageText(m.Text, m.Params)}
+		for _, fid := range bitrix.FileIDs(m.Params) {
+			f, ok := files[fid]
+			if !ok {
+				f = msgFile{ID: fid}
+			}
+			hm.Files = append(hm.Files, f)
+		}
+		out = append(out, hm)
 	}
 	res := map[string]any{"dialog_id": dialog, "messages": out, "has_more": more && len(out) > 0}
 	if len(out) > 0 {
@@ -380,6 +404,7 @@ func (h *handlers) taskGet(ctx context.Context, r mcp.CallToolRequest) (*mcp.Cal
 	me := h.d.B24.UserID()
 	v := tasks.ViewOf(t, me, h.d.B24.TaskURL(me, int64(id)))
 	tasks.AddChecklists(ctx, h.d.B24, &v)
+	tasks.AddFiles(ctx, h.d.B24, t, &v)
 	return structured(v, t.Title), nil
 }
 

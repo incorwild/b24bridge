@@ -39,6 +39,9 @@ type Task struct {
 	Creator     *TaskUser  `json:"creator,omitempty"`
 	Responsible *TaskUser  `json:"responsible,omitempty"`
 	Group       *TaskGroup `json:"group,omitempty"`
+	// Files are UF_TASK_WEBDAV_FILES, read by TaskDetail only; see
+	// TaskAttachments.
+	Files AttachIDs `json:"ufTaskWebdavFiles,omitempty"`
 }
 
 type TaskUser struct {
@@ -230,6 +233,7 @@ func addDetailSelect(v url.Values) {
 func (c *Client) TaskDetail(ctx context.Context, taskID int64) (Task, error) {
 	v := url.Values{"taskId": {strconv.FormatInt(taskID, 10)}}
 	addDetailSelect(v)
+	v.Set("select["+strconv.Itoa(len(taskDetailSelect))+"]", "UF_TASK_WEBDAV_FILES")
 	t, err := c.taskCall(ctx, "tasks.task.get", v)
 	if err == nil {
 		one := []Task{t}
@@ -404,6 +408,7 @@ type History struct {
 	ChatID   ID               `json:"chat_id"`
 	Messages []HistoryMessage `json:"messages"`
 	Users    []HistoryUser    `json:"users"`
+	Files    ChatFileList     `json:"files"`
 }
 
 // UserName returns the display name of id from the history's users list.

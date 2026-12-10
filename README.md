@@ -77,6 +77,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | `ORCA_BOT_EVENTS` | `true` — мост сам шлёт боту новые задачи, смены стадии и пачки сообщений; по умолчанию чаты начинаете вы |
 | `ORCA_CLI` | путь к `orca`; по умолчанию `/Applications/Orca.app/Contents/Resources/bin/orca`, иначе из `PATH` |
 | `AGENT_APPROVALS` | `chat` — агент спрашивает вас в своём чате (Orca) и исполняет выбор инструментами `draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post`; черновики больше не приходят в чат «с собой» |
+| `FILES_DIR` | куда инструмент `file_get` сохраняет файлы; по умолчанию `~/Library/Caches/b24bridge/files` (кэш пользователя) |
 | `LISTEN_ADDR` | по умолчанию `127.0.0.1:3077` |
 | `API_TOKEN` | **обязателен**, 16+ символов (`openssl rand -hex 24`): все запросы, кроме `/healthz`, — с `Authorization: Bearer <token>` |
 | `API_TOKEN_FILE` | файл с токеном, если `API_TOKEN` не задан; по умолчанию `~/.config/b24bridge/token` (его же читают `b24bridge mcp` и плагин для Orca) |
@@ -167,7 +168,7 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 ### MCP
 
 `http://127.0.0.1:3077/mcp` (streamable HTTP, тот же `API_TOKEN`). Инструменты:
-`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `task_estimate`, `task_result`, `propose_reply`, `drafts_list`, `mark_read`;
+`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `file_get`, `task_estimate`, `task_result`, `propose_reply`, `drafts_list`, `mark_read`;
 `draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post` — только при `AGENT_APPROVALS=chat`;
 `send_message` — только при `AGENT_SEND_MODE=direct`.
 
@@ -275,7 +276,8 @@ Orca принимает отправку только от имени терми
 | POST | `/task/{id}/bot` | отдать задачу боту |
 | GET / POST | `/drafts` | список / `{"dialog_id","text","inbox_id"}` — черновик на подтверждение |
 | GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель, не больше 200; `roles` — `responsible,accomplice,auditor,creator` |
-| GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; `checklists` — чек-листы деревом (`title`, `done`, `important`, `items`; верхний уровень — названия списков), а если прочитать их не удалось — `checklist_error`; 404, если задачи нет или она не видна вам |
+| GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; `checklists` — чек-листы деревом (`title`, `done`, `important`, `items`; верхний уровень — названия списков), а если прочитать их не удалось — `checklist_error`; `files` — вложения задачи (`from: "task"`) и файлы её чата (`from: "chat"`) с `id` для `GET /file/{id}`, при ошибке — `files_error`; 404, если задачи нет или она не видна вам |
+| GET | `/file/{id}` | скачать файл задачи или чата по `id` из `files` (или из `FILE_ID` сообщения); до 200 МБ, 404, если файла нет или он вам не виден |
 | GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
 | GET / POST | `/task/{id}/deadline` | `?hours=12` показывает расчётный срок; `{"hours":12,"deadline":"…"}` ставит его, если срока ещё нет и дата та же |
 | GET / POST | `/task/{id}/result` | итог по задаче: что сделал агент (`task_result`) или ваш текст `{"text":"…"}`; показывается в карточке в Orca |

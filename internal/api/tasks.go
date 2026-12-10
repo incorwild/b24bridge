@@ -73,5 +73,6 @@ func (s *Server) taskGet(w http.ResponseWriter, r *http.Request) {
 	}
 	v := s.view(t)
 	tasks.AddChecklists(r.Context(), s.B24, &v)
+	tasks.AddFiles(r.Context(), s.B24, t, &v)
 	writeJSON(w, http.StatusOK, v)
 }
