@@ -87,7 +87,7 @@ func TestInboxBatchesBurst(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan Batch, 4)
-	in.EnableBatching(ctx, 80*time.Millisecond, time.Second, func(b Batch) { got <- b })
+	in.EnableBatching(ctx, 80*time.Millisecond, time.Second, func(b Batch) error { got <- b; return nil })
 
 	for i, text := range []string{"привет", "есть минута?", "по отчёту вопрос"} {
 		if err := in.Handle(ctx, msg(int64(10+i), "88", 88, text)); err != nil {
@@ -124,7 +124,7 @@ func TestInboxBatchCancelledByOwnReply(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan Batch, 4)
-	in.EnableBatching(ctx, 60*time.Millisecond, time.Second, func(b Batch) { got <- b })
+	in.EnableBatching(ctx, 60*time.Millisecond, time.Second, func(b Batch) error { got <- b; return nil })
 
 	_ = in.Handle(ctx, msg(1, "88", 88, "привет"))
 	_ = in.Handle(ctx, msg(2, "88", me, "привет, слушаю")) // the user answers by hand
@@ -142,7 +142,7 @@ func TestSecondBatchCarriesOnlyNewItems(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan Batch, 4)
-	in.EnableBatching(ctx, 50*time.Millisecond, time.Second, func(b Batch) { got <- b })
+	in.EnableBatching(ctx, 50*time.Millisecond, time.Second, func(b Batch) error { got <- b; return nil })
 
 	_ = in.Handle(ctx, msg(1, "88", 88, "привет"))
 	_ = in.Handle(ctx, msg(2, "88", 88, "вопрос 1"))

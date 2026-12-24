@@ -43,6 +43,11 @@ type Inbox struct {
 	queue chan bitrix.Event
 	batch *Batcher
 
+	flushing   sync.Map // dialog → *sync.Mutex
+	lateMu     sync.Mutex
+	late       map[string]int // dialogs with overdue batches → failed attempts
+	batchRetry time.Duration  // first pause before offering a batch again
+
 	fillMu     sync.Mutex    // one backfill at a time
 	retryDelay time.Duration // first pause between reply lookups
 }
@@ -57,6 +62,8 @@ func New(store *Store, portal Portal, me func() int64) *Inbox {
 		queue:    make(chan bitrix.Event, 1000),
 
 		retryDelay: time.Second,
+		late:       map[string]int{},
+		batchRetry: retryFirst,
 	}
 }
 
@@ -241,10 +248,19 @@ func (in *Inbox) notifyNew(it Item) {
 // dialogs, chats of my tasks with activity since, and - for messages addressed
 // to the user personally - chats with messages since that were already read.
 func (in *Inbox) Backfill(ctx context.Context, since time.Time) error {
+	return in.BackfillGap(ctx, since, since)
+}
+
+// BackfillGap is Backfill that also knows since when the bridge was really not
+// listening (zero = unknown). With DirectOnly, private messages of that gap are
+// picked up even if the user already read them elsewhere: nothing else would
+// ever report them. Older read messages are left alone.
+func (in *Inbox) BackfillGap(ctx context.Context, since, gap time.Time) error {
 	in.fillMu.Lock()
 	defer in.fillMu.Unlock()
 	me := in.Me()
 	dialogs := map[string]bool{} // dialog → personal messages only
+	read := map[string]bool{}    // private dialogs read elsewhere: only the gap
 	recent, err := in.Portal.RecentChats(ctx, 200)
 	if err != nil {
 		return fmt.Errorf("recent list: %w", err)
@@ -258,6 +274,8 @@ func (in *Inbox) Backfill(ctx context.Context, since time.Time) error {
 			dialogs[string(r.ID)] = false
 		case err == nil && !t.Before(since) && !IsPrivateDialog(string(r.ID)):
 			dialogs[string(r.ID)] = true
+		case err == nil && in.Filter.DirectOnly && !gap.IsZero() && !t.Before(gap):
+			dialogs[string(r.ID)], read[string(r.ID)] = false, true
 		}
 	}
 	var tasks []bitrix.Task
@@ -279,7 +297,11 @@ func (in *Inbox) Backfill(ctx context.Context, since time.Time) error {
 		if ctx.Err() != nil {
 			return ctx.Err()
 		}
-		added, err := in.backfillDialog(ctx, d, since, personalOnly)
+		from := since
+		if read[d] && gap.After(since) {
+			from = gap
+		}
+		added, err := in.backfillDialog(ctx, d, from, personalOnly)
 		n += added
 		if err != nil {
 			return err
@@ -287,6 +309,17 @@ func (in *Inbox) Backfill(ctx context.Context, since time.Time) error {
 	}
 	in.Log.Info("inbox: backfill done", "dialogs", len(dialogs), "items", n)
 	return nil
+}
+
+// lastFrom returns the newest message of an author in h, 0 if there is none.
+func lastFrom(h bitrix.History, author int64) int64 {
+	var last int64
+	for _, m := range h.Messages {
+		if m.AuthorID == author && m.ID > last {
+			last = m.ID
+		}
+	}
+	return last
 }
 
 func (in *Inbox) backfillDialog(ctx context.Context, d string, since time.Time, personalOnly bool) (int, error) {
@@ -297,10 +330,10 @@ func (in *Inbox) backfillDialog(ctx context.Context, d string, since time.Time, 
 		return 0, nil
 	}
 	private := IsPrivateDialog(d)
-	var lastMine int64
-	for _, m := range h.Messages {
-		if m.AuthorID == me && m.ID > lastMine {
-			lastMine = m.ID
+	lastMine := lastFrom(h, me)
+	if private { // answered while the bridge was not listening
+		if err := in.Store.DoneUpTo(ctx, d, lastMine); err != nil {
+			return 0, err
 		}
 	}
 	var todo []bitrix.HistoryMessage

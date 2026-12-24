@@ -180,15 +180,21 @@ func main() {
 			})
 		}
 	} else {
-		in.EnableBatching(ctx, batchWindow, batchMax, func(b inbox.Batch) {
-			if bot != nil && botEvents {
-				bot.Enqueue(orcabot.ForBatch(b))
-			}
-			wh.Enqueue("inbox.batch", false, map[string]any{
+		in.EnableBatching(ctx, batchWindow, batchMax, func(b inbox.Batch) error {
+			if err := wh.Deliver(ctx, "inbox.batch", map[string]any{
 				"event": "inbox.batch", "timestamp": time.Now().UTC(), "portal": b24.Host(),
 				"user_id": b24.UserID(), "payload": b,
-			})
+			}); err != nil {
+				return err // offered again later
+			}
+			if bot != nil && botEvents { // after the webhook: a retry must not reach the bot twice
+				bot.Enqueue(orcabot.ForBatch(b))
+			}
+			return nil
 		})
+		if err := in.Resume(ctx); err != nil {
+			log.Warn("inbox: resume undelivered batches", "err", err)
+		}
 	}
 	go in.Run(ctx)
 	if err := in.RecoverSending(ctx); err != nil {
@@ -198,9 +204,14 @@ func main() {
 	if d, err := time.ParseDuration(os.Getenv("INBOX_BACKFILL")); err == nil {
 		backfill = d
 	}
+	// Until when the previous run was receiving messages.
+	lastListening, err := store.Listening(ctx)
+	if err != nil {
+		log.Warn("inbox: last listening time", "err", err)
+	}
 	if backfill > 0 {
 		go func() {
-			if err := in.Backfill(ctx, time.Now().Add(-backfill)); err != nil {
+			if err := in.BackfillGap(ctx, time.Now().Add(-backfill), lastListening); err != nil {
 				log.Warn("inbox backfill", "err", err)
 			}
 		}()
@@ -258,8 +269,8 @@ func main() {
 			if !directOnly {
 				watcher.Message(ev)
 			}
-			if ev.Payload.System && skipSystemWebhooks {
-				return // service notices ("task created", "deadline changed") are not for agents
+			if !forwardEvent(ev, directOnly, skipSystemWebhooks) {
+				return
 			}
 			wh.Enqueue(ev.Event, ev.Payload.IsFromMe, ev)
 		},
@@ -273,6 +284,23 @@ func main() {
 		}
 	}
 	go func() { _ = listener.Run(ctx) }()
+	go func() {
+		t := time.NewTicker(30 * time.Second)
+		defer t.Stop()
+		for {
+			select {
+			case <-ctx.Done():
+				return
+			case now := <-t.C:
+				if !listener.Connected() {
+					continue
+				}
+				if err := store.SetListening(ctx, now); err != nil {
+					log.Warn("inbox: save listening time", "err", err)
+				}
+			}
+		}
+	}()
 
 	directSend := os.Getenv("AGENT_SEND_MODE") == "direct"
 	// AGENT_APPROVALS=chat: the agent asks the owner in its own chat (Orca) and
@@ -333,6 +361,16 @@ func level() slog.Level {
 		return slog.LevelDebug
 	}
 	return slog.LevelInfo
+}
+
+// forwardEvent reports whether a raw messenger event may go to webhooks:
+// no service notices ("task created", "deadline changed"), and with
+// INBOX_DIRECT_ONLY nothing that is not known to be a private dialog.
+func forwardEvent(ev bitrix.Event, directOnly, skipSystem bool) bool {
+	if directOnly && !inbox.IsPrivateDialog(ev.Payload.DialogID) {
+		return false
+	}
+	return !(ev.Payload.System && skipSystem)
 }
 
 // webhookEvents: empty = what an agent needs (inbox batches or items, and

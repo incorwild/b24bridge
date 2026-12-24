@@ -78,3 +78,29 @@ func TestAuthHeaders(t *testing.T) {
 		srv.Close()
 	}
 }
+
+func TestDeliverReportsWhetherAnyoneAccepted(t *testing.T) {
+	ok := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer ok.Close()
+	bad := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, _ *http.Request) { w.WriteHeader(401) }))
+	defer bad.Close()
+	for _, c := range []struct {
+		urls   []string
+		event  string
+		failed bool
+	}{
+		{nil, "inbox.batch", false},
+		{[]string{ok.URL}, "inbox.batch", false},
+		{[]string{bad.URL}, "inbox.batch", true},
+		{[]string{bad.URL, ok.URL}, "inbox.batch", false},
+		{[]string{bad.URL}, "unwanted", false},
+	} {
+		ctx, cancel := context.WithCancel(context.Background())
+		s := &Sender{URLs: c.urls, MaxAttempts: 1, Events: map[string]bool{"inbox.batch": true}}
+		s.Start(ctx, 0)
+		if err := s.Deliver(ctx, c.event, map[string]int{}); (err != nil) != c.failed {
+			t.Errorf("%+v: %v", c, err)
+		}
+		cancel()
+	}
+}

@@ -87,6 +87,7 @@ CREATE TABLE IF NOT EXISTS drafts (
   dialog_id TEXT NOT NULL, text TEXT NOT NULL, inbox_id INTEGER,
   status TEXT NOT NULL DEFAULT 'pending', sent_message_id INTEGER, note TEXT,
   created_at TEXT NOT NULL);
+CREATE TABLE IF NOT EXISTS meta (key TEXT PRIMARY KEY, value TEXT NOT NULL);
 CREATE TABLE IF NOT EXISTS results (
   task_id INTEGER PRIMARY KEY, text TEXT NOT NULL, branch TEXT NOT NULL DEFAULT '',
   by TEXT NOT NULL DEFAULT 'agent', updated_at TEXT NOT NULL);
@@ -220,18 +221,62 @@ func (s *Store) ListDialog(ctx context.Context, dialogID, status string) ([]Item
 	return out, rows.Err()
 }
 
-// MarkBatched records that ids were delivered in a batch.
-func (s *Store) MarkBatched(ctx context.Context, ids []int64) error {
-	if len(ids) == 0 {
-		return nil
+// MarkBatched records that items were delivered in a batch. An item edited
+// while the batch was on its way stays unsent: its new text must go out too.
+func (s *Store) MarkBatched(ctx context.Context, items []Item) error {
+	for _, it := range items {
+		if _, err := s.db.ExecContext(ctx, `UPDATE items SET batched=1 WHERE id=? AND text=?`, it.ID, it.Text); err != nil {
+			return err
+		}
 	}
-	ph := strings.TrimSuffix(strings.Repeat("?,", len(ids)), ",")
-	args := make([]any, len(ids))
-	for i, id := range ids {
-		args[i] = id
+	return nil
+}
+
+// Unbatched lists dialogs with open items stored since then that were never
+// delivered in a batch.
+func (s *Store) Unbatched(ctx context.Context, since time.Time) ([]string, error) {
+	rows, err := s.db.QueryContext(ctx, `SELECT DISTINCT dialog_id FROM items WHERE status='new' AND batched=0 AND created_at>=?`,
+		since.UTC().Format(time.RFC3339))
+	if err != nil {
+		return nil, err
 	}
-	_, err := s.db.ExecContext(ctx, `UPDATE items SET batched=1 WHERE id IN (`+ph+`)`, args...)
+	defer rows.Close()
+	var out []string
+	for rows.Next() {
+		var d string
+		if err := rows.Scan(&d); err != nil {
+			return nil, err
+		}
+		out = append(out, d)
+	}
+	return out, rows.Err()
+}
+
+// DoneUpTo closes a dialog's items up to and including messageID.
+func (s *Store) DoneUpTo(ctx context.Context, dialogID string, messageID int64) error {
+	_, err := s.db.ExecContext(ctx, `UPDATE items SET status='done', done_at=? WHERE status='new' AND dialog_id=? AND message_id<=?`,
+		now(), dialogID, messageID)
 	return err
+}
+
+// SetListening records that the bridge was receiving messages at t.
+func (s *Store) SetListening(ctx context.Context, t time.Time) error {
+	_, err := s.db.ExecContext(ctx, `INSERT INTO meta (key, value) VALUES ('listening', ?)
+ ON CONFLICT(key) DO UPDATE SET value=excluded.value`, t.UTC().Format(time.RFC3339))
+	return err
+}
+
+// Listening returns the last SetListening time, zero if there was none.
+func (s *Store) Listening(ctx context.Context) (time.Time, error) {
+	var v string
+	err := s.db.QueryRowContext(ctx, `SELECT value FROM meta WHERE key='listening'`).Scan(&v)
+	if err == sql.ErrNoRows {
+		return time.Time{}, nil
+	}
+	if err != nil {
+		return time.Time{}, err
+	}
+	return time.Parse(time.RFC3339, v)
 }
 
 // Done marks items as handled. It returns how many changed.

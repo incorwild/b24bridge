@@ -563,7 +563,7 @@ func TestOwnGroupMessageKeepsPersonalItems(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan Batch, 2)
-	in.EnableBatching(ctx, 60*time.Millisecond, time.Second, func(b Batch) { got <- b })
+	in.EnableBatching(ctx, 60*time.Millisecond, time.Second, func(b Batch) error { got <- b; return nil })
 	fp.hist["chat100"] = bitrix.History{Messages: []bitrix.HistoryMessage{{ID: 10, AuthorID: me, Text: "q"}}}
 	_ = in.Handle(ctx, reply(20, "chat100", 88, 10))
 	_ = in.Handle(ctx, msg(21, "chat100", 20, "[USER=54]я[/USER] глянь"))
@@ -621,7 +621,7 @@ func TestEditAndDelete(t *testing.T) {
 	ctx, cancel := context.WithCancel(context.Background())
 	defer cancel()
 	got := make(chan Batch, 4)
-	in.EnableBatching(ctx, 30*time.Millisecond, time.Second, func(b Batch) { got <- b })
+	in.EnableBatching(ctx, 30*time.Millisecond, time.Second, func(b Batch) error { got <- b; return nil })
 	go in.Run(ctx)
 	in.Enqueue(msg(1, "88", 88, "встреча в 15"))
 	if b := nextBatch(t, got); b.Text != "User88: встреча в 15" {

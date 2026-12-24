@@ -9,6 +9,7 @@ import (
 	"crypto/sha256"
 	"encoding/hex"
 	"encoding/json"
+	"errors"
 	"fmt"
 	"log/slog"
 	"net/http"
@@ -91,6 +92,31 @@ func (s *Sender) Enqueue(event string, fromMe bool, v any) {
 			s.Log.Error("webhook: queue full, event dropped", "event", event, "url", u)
 		}
 	}
+}
+
+// Deliver sends v to every URL and waits. The error is nil when at least one
+// receiver accepted it, or when nobody wants the event; the caller can offer
+// it again otherwise. A receiver that failed next to a working one is only
+// logged: repeating would send duplicates to the working one.
+func (s *Sender) Deliver(ctx context.Context, event string, v any) error {
+	if len(s.URLs) == 0 || !s.Wants(event) {
+		return nil
+	}
+	body, err := json.Marshal(v)
+	if err != nil {
+		return err
+	}
+	var errs []error
+	for _, u := range s.URLs {
+		if err := s.deliver(ctx, job{url: u, body: body}); err != nil {
+			s.Log.Error("webhook: delivery failed", "url", u, "err", err)
+			errs = append(errs, err)
+		}
+	}
+	if len(errs) == len(s.URLs) {
+		return errors.Join(errs...)
+	}
+	return nil
 }
 
 func (s *Sender) deliver(ctx context.Context, j job) error {
