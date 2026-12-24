@@ -55,3 +55,26 @@ func TestEventFilter(t *testing.T) {
 		t.Fatal("empty filter must pass all")
 	}
 }
+
+func TestAuthHeaders(t *testing.T) {
+	for _, c := range []struct {
+		secret, bearer, wantAuth string
+		wantSig                  bool
+	}{
+		{"", "tok", "Bearer tok", false},
+		{"secret", "", "", true},
+		{"secret", "tok", "Bearer tok", true},
+	} {
+		got := make(chan http.Header, 1)
+		srv := httptest.NewServer(http.HandlerFunc(func(w http.ResponseWriter, r *http.Request) { got <- r.Header }))
+		s := &Sender{Secret: c.secret, Bearer: c.bearer, MaxAttempts: 1, Client: srv.Client()}
+		if err := s.deliver(context.Background(), job{url: srv.URL, body: []byte("{}")}); err != nil {
+			t.Fatal(err)
+		}
+		h := <-got
+		if h.Get("Authorization") != c.wantAuth || (h.Get("X-Hub-Signature-256") != "") != c.wantSig {
+			t.Errorf("%+v: Authorization %q, signature %q", c, h.Get("Authorization"), h.Get("X-Hub-Signature-256"))
+		}
+		srv.Close()
+	}
+}

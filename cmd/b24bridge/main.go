@@ -71,11 +71,12 @@ func main() {
 	wh := &webhook.Sender{
 		URLs:       splitList(os.Getenv("WEBHOOK_URLS")),
 		Secret:     os.Getenv("WEBHOOK_SECRET"),
+		Bearer:     strings.TrimSpace(os.Getenv("WEBHOOK_BEARER")),
 		Events:     webhookEvents(os.Getenv("WEBHOOK_EVENTS"), os.Getenv("INBOX_BATCH_WINDOW")),
 		SkipFromMe: os.Getenv("WEBHOOK_INCLUDE_OWN") != "true",
 	}
-	if len(wh.URLs) > 0 && wh.Secret == "" {
-		log.Warn("WEBHOOK_SECRET is empty: receivers cannot verify X-Hub-Signature-256, anyone can forge webhooks")
+	if len(wh.URLs) > 0 && wh.Secret == "" && wh.Bearer == "" {
+		log.Warn("WEBHOOK_SECRET and WEBHOOK_BEARER are empty: receivers cannot tell the bridge from anyone else")
 	}
 	log.Info("webhooks", "urls", len(wh.URLs), "events", eventNames(wh.Events))
 	wh.Start(ctx, 4)
@@ -140,6 +141,9 @@ func main() {
 	if err != nil {
 		fatal("inbox filter", err)
 	}
+	// INBOX_DIRECT_ONLY=true: private messages only; tasks are not watched.
+	directOnly := os.Getenv("INBOX_DIRECT_ONLY") == "true"
+	in.Filter.DirectOnly = directOnly
 	// ORCA_BOT: the bot in Orca on this computer that tasks are handed to from
 	// the panel (orca CLI, no webhook or cloud). ORCA_BOT_EVENTS=true also
 	// sends it new tasks, moves to another stage and settled dialogs by itself;
@@ -234,14 +238,16 @@ func main() {
 			})
 		},
 	}
-	go func() {
-		// Seeded in the background: it pages the portal and must not delay
-		// startup. Chat messages that arrive meanwhile wait in the queue.
-		if err := watcher.Seed(ctx); err != nil {
-			log.Warn("tasks: seed (new tasks found before the first poll will be reported as new)", "err", err)
-		}
-		watcher.Run(ctx)
-	}()
+	if !directOnly {
+		go func() {
+			// Seeded in the background: it pages the portal and must not delay
+			// startup. Chat messages that arrive meanwhile wait in the queue.
+			if err := watcher.Seed(ctx); err != nil {
+				log.Warn("tasks: seed (new tasks found before the first poll will be reported as new)", "err", err)
+			}
+			watcher.Run(ctx)
+		}()
+	}
 
 	skipSystemWebhooks := os.Getenv("WEBHOOK_INCLUDE_SYSTEM") != "true"
 	listener := &bitrix.Listener{
@@ -249,7 +255,9 @@ func main() {
 		Handle: func(ev bitrix.Event) {
 			log.Debug("event", "event", ev.Event, "dialog", ev.Payload.DialogID, "message_id", ev.Payload.MessageID, "from_me", ev.Payload.IsFromMe)
 			in.Enqueue(ev)
-			watcher.Message(ev)
+			if !directOnly {
+				watcher.Message(ev)
+			}
 			if ev.Payload.System && skipSystemWebhooks {
 				return // service notices ("task created", "deadline changed") are not for agents
 			}

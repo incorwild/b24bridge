@@ -96,6 +96,9 @@ func (in *Inbox) Handle(ctx context.Context, ev bitrix.Event) error {
 	case bitrix.EvMessageDeleted:
 		return in.Store.DoneMessages(ctx, p.MessageIDs...)
 	}
+	if in.Filter.DirectOnly && !IsPrivateDialog(p.DialogID) {
+		return nil
+	}
 	me := in.Me()
 	self := strconv.FormatInt(me, 10)
 	if p.SenderID == me {
@@ -249,15 +252,19 @@ func (in *Inbox) Backfill(ctx context.Context, since time.Time) error {
 	for _, r := range recent {
 		t, err := time.Parse(time.RFC3339, r.Message.Date)
 		switch {
+		case in.Filter.DirectOnly && !IsPrivateDialog(string(r.ID)):
+			continue
 		case r.Counter > 0:
 			dialogs[string(r.ID)] = false
 		case err == nil && !t.Before(since) && !IsPrivateDialog(string(r.ID)):
 			dialogs[string(r.ID)] = true
 		}
 	}
-	tasks, err := in.Portal.MyActiveTasks(ctx, me, since)
-	if err != nil {
-		in.Log.Warn("inbox: task list", "err", err)
+	var tasks []bitrix.Task
+	if !in.Filter.DirectOnly {
+		if tasks, err = in.Portal.MyActiveTasks(ctx, me, since); err != nil {
+			in.Log.Warn("inbox: task list", "err", err)
+		}
 	}
 	for _, t := range tasks {
 		if t.ChatID.Int() == 0 {

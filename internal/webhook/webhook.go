@@ -17,7 +17,8 @@ import (
 
 type Sender struct {
 	URLs        []string
-	Secret      string
+	Secret      string          // HMAC key for X-Hub-Signature-256; empty = no signature
+	Bearer      string          // sent as Authorization: Bearer; empty = no header
 	Events      map[string]bool // empty = all
 	SkipFromMe  bool            // drop events caused by the bridge account itself
 	MaxAttempts int
@@ -93,7 +94,6 @@ func (s *Sender) Enqueue(event string, fromMe bool, v any) {
 }
 
 func (s *Sender) deliver(ctx context.Context, j job) error {
-	sig := "sha256=" + Sign(j.body, s.Secret)
 	wait := time.Second
 	var lastErr error
 	for attempt := 1; attempt <= s.MaxAttempts; attempt++ {
@@ -102,7 +102,12 @@ func (s *Sender) deliver(ctx context.Context, j job) error {
 			return err
 		}
 		req.Header.Set("Content-Type", "application/json")
-		req.Header.Set("X-Hub-Signature-256", sig)
+		if s.Secret != "" {
+			req.Header.Set("X-Hub-Signature-256", "sha256="+Sign(j.body, s.Secret))
+		}
+		if s.Bearer != "" {
+			req.Header.Set("Authorization", "Bearer "+s.Bearer)
+		}
 		resp, err := s.Client.Do(req)
 		if err == nil {
 			resp.Body.Close()

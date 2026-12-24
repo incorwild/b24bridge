@@ -58,13 +58,15 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
 | `B24_COOKIE` / `B24_COOKIE_FILE` | заголовок Cookie из браузера |
 | `B24_SESSID` | необязательно, иначе берётся со страницы |
 | `WEBHOOK_URLS` | через запятую |
-| `WEBHOOK_SECRET` | ключ HMAC для `X-Hub-Signature-256` |
+| `WEBHOOK_SECRET` | ключ HMAC для `X-Hub-Signature-256`; пусто — без подписи |
+| `WEBHOOK_BEARER` | токен для `Authorization: Bearer …` на вебхуках, если получатель его требует (например, автоматизации Cursor); один на все `WEBHOOK_URLS` |
 | `WEBHOOK_EVENTS` | пусто — только нужное агенту: `inbox.batch` (или `inbox.new` при `INBOX_BATCH_WINDOW=0`), `session.logged_out`, `session.restored`; `*` — все события мессенджера; иначе список через запятую |
 | `WEBHOOK_INCLUDE_OWN` | `true` — слать и события, вызванные самим аккаунтом (по умолчанию нет, чтобы бот не отвечал сам себе) |
 | `SESSION_KEEPALIVE` | период keepalive, по умолчанию `10m` |
 | `B24_COOKIE_READONLY` | `true` — не перезаписывать файл cookie |
 | `INBOX_DB` | файл SQLite, по умолчанию `inbox.db` |
 | `INBOX_BACKFILL` | глубина догрузки при старте, `24h`; `0` — выключить |
+| `INBOX_DIRECT_ONLY` | `true` — только личные сообщения: без упоминаний, групп и чатов задач, за задачами мост не следит (по умолчанию нет) |
 | `INBOX_INCLUDE_SYSTEM` | `true` — брать служебные сообщения чатов задач (по умолчанию нет) |
 | `INBOX_BATCH_WINDOW` | пауза, после которой пачка сообщений диалога уходит агенту, `3m`; `0` — без группировки |
 | `INBOX_BATCH_MAX` | максимальное ожидание пачки от первого сообщения, `10m` |

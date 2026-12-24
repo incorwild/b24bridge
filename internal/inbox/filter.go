@@ -11,6 +11,7 @@ import (
 // chats (author 0: "created the task", "changed the responsible person to…",
 // "the task is overdue") are dropped unless IncludeSystem is set.
 type Filter struct {
+	DirectOnly    bool           // private dialogs only: no groups, mentions or task chats
 	IncludeSystem bool           // keep service messages in my task chats
 	IgnoreBots    bool           // drop messages from chat bots (user.bot = true)
 	IgnoreSenders map[int64]bool // user ids to ignore
