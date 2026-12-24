@@ -1,106 +1,116 @@
 # b24bridge
 
-Прототип моста к мессенджеру облачного Bitrix24:
-сервис работает от имени вошедшего пользователя, получает push-события
-мессенджера, шлёт их на ваши вебхуки и даёт HTTP API, чтобы отвечать,
-читать историю и проверять прочтение.
+[Русская версия](README.ru.md)
 
-Платный REST (вебхуки/приложения) не нужен: используется то же, что и веб-мессенджер —
-cookie сессии + `sessid` к `/rest/*.json` и WebSocket Push&Pull.
-Протокол описан в [docs/protocol.md](docs/protocol.md).
+b24bridge is a prototype bridge to the messenger of cloud Bitrix24, written in Go. It runs as the signed-in user, receives the messenger's push events, forwards them to your webhooks, and exposes an HTTP API and an MCP server, so that scripts and AI agents can read chats and tasks, reply and check read status. It is meant for developers who want to automate their own Bitrix24 account without a paid REST app or webhook.
 
-> ⚠️ Это эмуляция веб-клиента. Внутренний протокол может меняться без
-> предупреждения, а автоматизация от имени пользователя может противоречить
-> условиям Bitrix24. Используйте отдельную учётную запись.
+It uses what the web messenger itself uses: the browser session cookie plus `sessid` for `/rest/*.json`, and the Push&Pull WebSocket. The protocol is described (in Russian) in [docs/protocol.md](docs/protocol.md).
 
-## Запуск
+> **Warning.** This emulates the web client. The internal protocol can change without notice, and automating a user account may conflict with Bitrix24's terms. Use a separate account.
 
-1. Войдите в портал в Chrome → DevTools → Network → любой запрос к
-   `https://<портал>/rest/...` → Request Headers → скопируйте значение
-   `Cookie` целиком в файл `cookie.txt` (рядом с бинарником, права `600`).
-   `document.cookie` не подойдёт: сессионные cookie помечены HttpOnly.
-2. Соберите и запустите:
+## Features
 
-```bash
-go build -o bin/b24bridge ./cmd/b24bridge
-```
+- **Messenger events to webhooks**: new, edited and reacted messages, read receipts, typing. Signed with HMAC (`X-Hub-Signature-256`) and/or sent with a bearer token, with retries.
+- **Inbox for an agent**: picks out messages that concern you (direct messages, mentions, replies to you, chats of tasks where you are responsible or an accomplice), stores them in SQLite and groups a burst of messages from one person into a single batch.
+- **Reply drafts with confirmation**: an agent proposes a reply and you confirm it, either in your Bitrix24 "chat with yourself" (`ok 7` / `no 7` / `7: new text`) or in the agent's own chat.
+- **Tasks**: lists your tasks with description, deadline, people, checklists and files, streams `task.*` events over Server-Sent Events, downloads task files and sets a deadline from an estimate.
+- **Orca bot hand-off**: passes tasks and new messages to a bot in [Orca](https://github.com/stablyai/orca) on the same computer.
+- **MCP server** for AI agents (streamable HTTP, plus a stdio proxy).
+- **Session self-healing**: keepalive, automatic re-login through "Remember me", cookies written back to the file.
 
-```bash
-LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FILE=cookies.txt API_TOKEN=$(openssl rand -hex 24) WEBHOOK_URLS=https://my.app/hook WEBHOOK_SECRET=$(openssl rand -hex 24) ./bin/b24bridge
-```
+## Requirements
 
-При старте сервис открывает `/online/`, берёт оттуда `sessid` и ваш `USER_ID`.
-Входите с галочкой «Запомнить меня»: тогда в cookie есть `BITRIX_SM_UIDH`/`UIDL`.
+- Go (the module declares `go 1.27.3`).
+- A cloud Bitrix24 portal and an account signed in with **"Remember me"** (the cookie then contains `BITRIX_SM_UIDH` / `UIDL`, which re-login needs).
 
-### Обновление сессии
+## Installation and running
 
-- **Keepalive.** Раз в `SESSION_KEEPALIVE` (10m) — лёгкий `pull.config.get`,
-  чтобы PHP-сессия не умерла от простоя (WebSocket идёт на другой сервер и не считается).
-- **Самовосстановление.** На любой ошибке авторизации сервис выбрасывает
-  `PHPSESSID` и заходит заново через «Запомнить меня» — портал выдаёт новую сессию
-  (проверено на облачном портале). Запрос, на котором это случилось, повторяется.
-- **Сохранение.** Обновлённые cookie раз в 30 с пишутся обратно в `B24_COOKIE_FILE`
-  (атомарно, права 600); отключить — `B24_COOKIE_READONLY=true`.
-- **Полный выход** («выйти на всех устройствах», смена пароля, истёк срок
-  «Запомнить меня»): вебхук `session.logged_out`, `/healthz` → `session.authorized=false`,
-  push-подписка ждёт. Войдите в браузере и отправьте новый Cookie:
-  `curl -X POST localhost:3077/session/cookies -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' --data-binary @cookies.txt` —
-  сервис продолжит без перезапуска и пришлёт `session.restored`.
-  Если cookie не подошли или принадлежат другому пользователю (ответ `409`), сервис
-  продолжит работать на прежних — неудачная вставка сессию не ломает.
-- Если cookie не годятся уже при старте — сервис завершается с ошибкой.
+1. Sign in to the portal in Chrome, open DevTools → Network, pick any request to `https://<portal>/rest/...` and copy the whole `Cookie` request header into a file, for example `cookies.txt`, with permissions `600`. `document.cookie` will not work: the session cookies are HttpOnly.
+2. Build:
 
-### Переменные окружения
+   ```bash
+   go build -o bin/b24bridge ./cmd/b24bridge
+   ```
 
-| Переменная | Назначение |
+3. Run:
+
+   ```bash
+   LISTEN_ADDR=127.0.0.1:3077 \
+   B24_PORTAL=https://example.bitrix24.ru \
+   B24_COOKIE_FILE=cookies.txt \
+   API_TOKEN=$(openssl rand -hex 24) \
+   WEBHOOK_URLS=https://my.app/hook \
+   WEBHOOK_SECRET=$(openssl rand -hex 24) \
+   ./bin/b24bridge
+   ```
+
+On start the service opens `/online/` and takes `sessid` and your `USER_ID` from it. If the cookies do not work at start, it exits with an error.
+
+### Session lifetime
+
+- **Keepalive.** Every `SESSION_KEEPALIVE` (10m) it calls `pull.config.get` so the PHP session does not expire from inactivity.
+- **Self-healing.** On an authorization error it drops `PHPSESSID` and signs in again through "Remember me"; the failed request is retried.
+- **Saving.** Updated cookies are written back to `B24_COOKIE_FILE` every 30 s (atomically, `600`); `B24_COOKIE_READONLY=true` turns this off.
+- **Full sign-out** (sign out everywhere, password change, "Remember me" expired): webhook `session.logged_out`, `/healthz` shows `session.authorized=false`. Sign in in the browser and post the new cookie:
+
+  ```bash
+  curl -X POST localhost:3077/session/cookies \
+    -H "Authorization: Bearer $API_TOKEN" -H 'Content-Type: application/json' \
+    --data-binary @cookies.txt
+  ```
+
+  The service continues without a restart and sends `session.restored`. If the cookies are invalid or belong to another user (`409`), it keeps the old ones.
+
+## Configuration
+
+| Variable | Purpose |
 |---|---|
-| `B24_PORTAL` | адрес портала |
-| `B24_COOKIE` / `B24_COOKIE_FILE` | заголовок Cookie из браузера |
-| `B24_SESSID` | необязательно, иначе берётся со страницы |
-| `WEBHOOK_URLS` | через запятую |
-| `WEBHOOK_SECRET` | ключ HMAC для `X-Hub-Signature-256`; пусто — без подписи |
-| `WEBHOOK_BEARER` | токен для `Authorization: Bearer …` на вебхуках, если получатель его требует (например, автоматизации Cursor); один на все `WEBHOOK_URLS` |
-| `WEBHOOK_EVENTS` | пусто — только нужное агенту: `inbox.batch` (или `inbox.new` при `INBOX_BATCH_WINDOW=0`), `session.logged_out`, `session.restored`; `*` — все события мессенджера; иначе список через запятую |
-| `WEBHOOK_INCLUDE_OWN` | `true` — слать и события, вызванные самим аккаунтом (по умолчанию нет, чтобы бот не отвечал сам себе) |
-| `SESSION_KEEPALIVE` | период keepalive, по умолчанию `10m` |
-| `B24_COOKIE_READONLY` | `true` — не перезаписывать файл cookie |
-| `INBOX_DB` | файл SQLite, по умолчанию `inbox.db` |
-| `INBOX_BACKFILL` | глубина догрузки при старте, `24h`; `0` — выключить |
-| `INBOX_DIRECT_ONLY` | `true` — только личные сообщения: без упоминаний, групп и чатов задач, за задачами мост не следит. Действует и на события из `WEBHOOK_EVENTS`: события групп на вебхук не уходят. После обрыва связи догружает и личные сообщения, которые вы успели прочитать, но не ответили (по умолчанию нет) |
-| `INBOX_INCLUDE_SYSTEM` | `true` — брать служебные сообщения чатов задач (по умолчанию нет) |
-| `INBOX_BATCH_WINDOW` | пауза, после которой пачка сообщений диалога уходит агенту, `3m`; `0` — без группировки |
-| `INBOX_BATCH_MAX` | максимальное ожидание пачки от первого сообщения, `10m` |
-| `INBOX_IGNORE_BOTS` | `false` — не отсеивать сообщения чат-ботов (по умолчанию отсеиваются) |
-| `INBOX_IGNORE_SENDERS` | id пользователей, чьи сообщения не нужны агенту: `12,34` |
-| `INBOX_IGNORE_TEXT` | регулярное выражение (без учёта регистра) для текстов, которые не нужны агенту |
-| `WEBHOOK_INCLUDE_SYSTEM` | `true` — слать на вебхук и служебные `message` (по умолчанию нет) |
-| `AGENT_SEND_MODE` | `direct` — дать агенту `send_message` без подтверждения |
-| `ORCA_BOT` | имя бота в Orca на этом же компьютере (например `Иншкола`): ему передают задачи из панели (`orca orchestration send`, без вебхука и облака) |
-| `ORCA_BOT_EVENTS` | `true` — мост сам шлёт боту новые задачи, смены стадии и пачки сообщений; по умолчанию чаты начинаете вы |
-| `ORCA_CLI` | путь к `orca`; по умолчанию `/Applications/Orca.app/Contents/Resources/bin/orca`, иначе из `PATH` |
-| `AGENT_APPROVALS` | `chat` — агент спрашивает вас в своём чате (Orca) и исполняет выбор инструментами `draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post`; черновики больше не приходят в чат «с собой» |
-| `FILES_DIR` | куда инструмент `file_get` сохраняет файлы; по умолчанию `~/Library/Caches/b24bridge/files` (кэш пользователя) |
-| `LISTEN_ADDR` | по умолчанию `127.0.0.1:3077` |
-| `API_TOKEN` | **обязателен**, 16+ символов (`openssl rand -hex 24`): все запросы, кроме `/healthz`, — с `Authorization: Bearer <token>` |
-| `API_TOKEN_FILE` | файл с токеном, если `API_TOKEN` не задан; по умолчанию `~/.config/b24bridge/token` (его же читают `b24bridge mcp` и плагин для Orca) |
-| `API_ALLOWED_HOSTS` | доп. значения заголовка `Host` кроме localhost, например адрес туннеля |
-| `TASKS_TIMEZONE` | часовой пояс крайних сроков, по умолчанию `Europe/Moscow` |
-| `TASKS_DEADLINE_TIME` | время крайнего срока, по умолчанию `19:00` |
-| `TASKS_POLL` | период опроса задач для событий `task.*`, по умолчанию `2m` |
-| `LOG_LEVEL` | `debug` — логировать и пропущенные служебные команды |
+| `B24_PORTAL` | Portal URL |
+| `B24_COOKIE` / `B24_COOKIE_FILE` | The browser's `Cookie` header, inline or from a file |
+| `B24_SESSID` | Optional; otherwise read from the page |
+| `B24_COOKIE_READONLY` | `true`: do not rewrite the cookie file |
+| `SESSION_KEEPALIVE` | Keepalive period, default `10m` |
+| `LISTEN_ADDR` | Default `127.0.0.1:3077` |
+| `API_TOKEN` | **Required**, 16+ characters. Every request except `/healthz` needs `Authorization: Bearer <token>` |
+| `API_TOKEN_FILE` | Token file if `API_TOKEN` is not set; default `~/.config/b24bridge/token` |
+| `API_ALLOWED_HOSTS` | Extra allowed `Host` header values besides localhost, e.g. a tunnel address |
+| `WEBHOOK_URLS` | Comma-separated |
+| `WEBHOOK_SECRET` | HMAC key for `X-Hub-Signature-256`; empty: no signature |
+| `WEBHOOK_BEARER` | Token sent as `Authorization: Bearer …` on webhooks, for receivers that require it; one for all `WEBHOOK_URLS` |
+| `WEBHOOK_EVENTS` | Empty: only what an agent needs (`inbox.batch`, or `inbox.new` when `INBOX_BATCH_WINDOW=0`, plus `session.logged_out`, `session.restored`); `*`: all messenger events; otherwise a comma-separated list |
+| `WEBHOOK_INCLUDE_OWN` | `true`: also send events caused by the account itself (off by default so a bot does not answer itself) |
+| `WEBHOOK_INCLUDE_SYSTEM` | `true`: also send system `message` events |
+| `INBOX_DB` | SQLite file, default `inbox.db` |
+| `INBOX_BACKFILL` | How far back to catch up on start and after a push reconnect, default `24h`; `0` turns it off |
+| `INBOX_DIRECT_ONLY` | `true`: direct messages only, no mentions, groups or task chats, and no task watching. Also applies to `WEBHOOK_EVENTS`. After a disconnect it also catches up on direct messages you read but did not answer |
+| `INBOX_BATCH_WINDOW` | Pause after which a dialog's messages go to the agent as one batch, default `3m`; `0` disables batching |
+| `INBOX_BATCH_MAX` | Longest wait from the first message of a batch, default `10m` |
+| `INBOX_INCLUDE_SYSTEM` | `true`: include system messages of task chats |
+| `INBOX_IGNORE_BOTS` | `false`: keep messages from chat bots (filtered by default) |
+| `INBOX_IGNORE_SENDERS` | User ids to ignore, e.g. `12,34` |
+| `INBOX_IGNORE_TEXT` | Case-insensitive regular expression for texts to ignore |
+| `AGENT_SEND_MODE` | `direct`: give the agent `send_message` without confirmation |
+| `AGENT_APPROVALS` | `chat`: the agent asks you in its own chat and carries out your choice with `draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post`; drafts no longer go to your chat with yourself |
+| `ORCA_BOT` | Name of a bot in Orca on the same computer that receives tasks from the panel |
+| `ORCA_BOT_EVENTS` | `true`: the bridge itself sends the bot new tasks, stage changes and message batches; by default you start the chats |
+| `ORCA_CLI` | Path to `orca`; default `/Applications/Orca.app/Contents/Resources/bin/orca`, else from `PATH` |
+| `ORCA_WORKSPACE` | Orca workspace for the bridge's own terminal (for example `path:/…`); default: the first one |
+| `FILES_DIR` | Where `file_get` saves files; default the user cache folder (`~/Library/Caches/b24bridge/files` on macOS) |
+| `TASKS_TIMEZONE` | Time zone for deadlines, default `Europe/Moscow` |
+| `TASKS_DEADLINE_TIME` | Time of day for deadlines, default `19:00` |
+| `TASKS_POLL` | Task polling period for `task.*` events, default `2m` |
+| `LOG_LEVEL` | `debug`: also log skipped service commands |
 
-## Вебхук
+`b24bridge mcp` additionally reads `B24BRIDGE_URL` and `API_URL_FILE` (see [MCP](#mcp)).
 
-`POST` JSON, до 5 попыток (паузы 1, 2, 4, 8 с). Заголовки авторизации, можно оба сразу:
+## Webhooks
 
-- `X-Hub-Signature-256: sha256=<hmac>` — подпись тела, если задан `WEBHOOK_SECRET`;
-- `Authorization: Bearer <токен>` — если задан `WEBHOOK_BEARER`.
+`POST` with a JSON body, up to 5 attempts (pauses of 1, 2, 4, 8 s). Authentication headers, one or both:
 
-`inbox.batch` не теряется: если все попытки неудачны, мост повторит через 1, 2, 4… минуты (не реже раза
-в 30 минут), пока получатель не ответит 2xx или вы не ответите сами. После перезапуска он досылает пачки
-не старше 7 дней. Если получатель принял запрос, но ответ потерялся, пачка может прийти дважды — различайте
-сообщения по `message_id`. При нескольких `WEBHOOK_URLS` достаточно, чтобы принял хотя бы один. Остальные
-события, включая `inbox.new`, после 5 попыток не повторяются.
+- `X-Hub-Signature-256: sha256=<hmac>`, a signature of the body, when `WEBHOOK_SECRET` is set;
+- `Authorization: Bearer <token>`, when `WEBHOOK_BEARER` is set.
+
+`inbox.batch` is not lost: if all attempts fail, the bridge retries after 1, 2, 4… minutes (at least every 30 minutes) until the receiver answers 2xx or you reply yourself. After a restart it resends batches up to 7 days old. If the receiver accepted a request but the response was lost, a batch can arrive twice, so tell messages apart by `message_id`. With several `WEBHOOK_URLS`, one accepting is enough. Other events, `inbox.new` included, are not retried after 5 attempts.
 
 ```json
 {
@@ -110,284 +120,186 @@ LISTEN_ADDR=127.0.0.1:3077 B24_PORTAL=https://example.bitrix24.ru B24_COOKIE_FIL
   "user_id": 54,
   "payload": {
     "dialog_id": "88", "chat_id": 11136, "message_id": 338282,
-    "sender_id": 88, "is_from_me": false, "text": "привет",
+    "sender_id": 88, "is_from_me": false, "text": "hi",
     "date": "2026-11-19T13:52:41+03:00",
-    "sender": {"id": 88, "name": "Коллега"}
+    "sender": {"id": 88, "name": "Colleague"}
   },
-  "raw": { "...исходные params push-события..." }
+  "raw": { "...original push event params..." }
 }
 ```
 
-События (проверены вживую): `message`, `message.edited`, `message.reaction`
-(снятие — реакция с `-`), `chat.read` (вы прочитали), `message.ack`
-(собеседник прочитал: `user_id`, `user_name`, `message_id` = до какого
-сообщения дочитал, `viewed_messages`), `chat_presence` (печатает).
-Пока не проверено: `message.deleted`.
-Ответить можно сразу из обработчика: `POST /send/message` с `dialog_id` из события.
+Events: `message`, `message.edited`, `message.reaction` (removal is a reaction prefixed with `-`), `chat.read` (you read a chat), `message.ack` (the other side read up to `message_id`), `chat_presence` (typing). `message.deleted` has not been verified against a live portal yet. To reply from a handler, call `POST /send/message` with the event's `dialog_id`.
 
-## Inbox и агент
+## Inbox and agent
 
-Сервис сам отбирает сообщения, которые касаются вас, и складывает их в SQLite (`INBOX_DB`, по умолчанию `inbox.db`):
+The service keeps messages that concern you in SQLite:
 
-| Метка | Когда |
+| Label | When |
 |---|---|
-| `direct` | вам написали в личку |
-| `mention` | в тексте есть `[USER=<ваш id>]` |
-| `reply` | вам ответили на ваше сообщение в любом чате; в элементе есть `reply_to_id` и `reply_to_text` — на что ответили |
-| `task_responsible` / `task_accomplice` | сообщение в чате задачи (`entity_type = TASKS_TASK`), где вы исполнитель / соисполнитель |
+| `direct` | A direct message to you |
+| `mention` | The text contains `[USER=<your id>]` |
+| `reply` | Someone replied to your message in any chat (`reply_to_id`, `reply_to_text` show what) |
+| `task_responsible` / `task_accomplice` | A message in a task chat where you are responsible / an accomplice |
 
-Не попадают: свои сообщения, чат «с собой», общие чаты без упоминаний, сообщения чат-ботов
-и служебные сообщения задач — «создал задачу», «изменил исполнителя на…», «изменил стадию»,
-«задача просрочена» (у них автор `0`; даже если в них упомянуты вы). Дополнительно можно
-отсечь отправителей (`INBOX_IGNORE_SENDERS`) и тексты по шаблону (`INBOX_IGNORE_TEXT`),
-например `INBOX_IGNORE_TEXT='^(спасибо|ок|\+)$'`.
+Left out: your own messages, your chat with yourself, group chats without mentions, chat bots, and system task messages ("created the task", "changed the stage" and so on). You can also drop senders (`INBOX_IGNORE_SENDERS`) and texts by pattern (`INBOX_IGNORE_TEXT`).
 
-По умолчанию на вебхук уходят только `inbox.batch` и события сессии; все события мессенджера —
-`WEBHOOK_EVENTS=*` (служебные сообщения и тогда отсекаются, см. `WEBHOOK_INCLUDE_SYSTEM`). 
+When you reply yourself, the related items close: all items of a direct dialog; in a group, the message you answered with "Reply" and the general conversation in a task chat. Edited messages come again with `edited: true`; deleted ones close.
 
-Если вы ответили сами: в личке закрываются все элементы диалога; в группе — сообщение, на которое вы
-ответили через «Ответить», и общий разговор в чате задачи. Упоминания и ответы вам от других людей
-остаются, пока на них не ответят. Если отправитель исправил сообщение, элемент приходит ещё раз с
-`edited: true`; если удалил — закрывается.
-
-При старте сервис добирает пропущенное за `INBOX_BACKFILL` (24h): непрочитанные диалоги, чаты ваших
-задач с активностью, а в уже прочитанных группах — упоминания и ответы вам. То же после каждого
-переподключения push, за время разрыва (`INBOX_BACKFILL=0` выключает и это). При `INBOX_BATCH_WINDOW=0` каждый новый элемент — вебхук `inbox.new`.
-
-### Пачки сообщений
-
-Многие пишут одну мысль несколькими сообщениями («привет» → «есть минута?» → сам вопрос).
-Поэтому диалог «дозревает»: пока собеседник пишет, сервис ждёт паузу `INBOX_BATCH_WINDOW`
-(3m) и только потом шлёт один вебхук `inbox.batch` со всеми новыми сообщениями диалога.
-Если человек пишет без пауз, пачка всё равно уходит через `INBOX_BATCH_MAX` (10m) после первого
-сообщения. Если вы сами ответили за это время, отвеченное в пачку не попадёт.
-В `text` видно, на что ответили: `Анна: (в ответ на «созвон в 15?») да, давай`. Каждое сообщение приходит
-агенту в `items` только один раз; ещё не отвеченные сообщения из прошлых пачек лежат в `earlier`
-как контекст (по ним, возможно, уже ждёт черновик).
-`inbox_list` (MCP и `/inbox`) тоже не показывает диалоги, которые ещё «дозревают»
-(`include_settling=true` — показать). `INBOX_BATCH_WINDOW=0` выключает группировку.
+**Batches.** People often write one thought as several messages. The service waits for a pause of `INBOX_BATCH_WINDOW` (3m) and then sends one `inbox.batch` webhook with all new messages of the dialog, or after `INBOX_BATCH_MAX` (10m) at most. Each message reaches the agent in `items` once; still unanswered messages from earlier batches come in `earlier` as context.
 
 ```json
 {"event": "inbox.batch", "payload": {
   "dialog_id": "88", "labels": ["direct"],
-  "text": "Директор: привет\nесть минута?\nпо отчёту вопрос",
-  "items": [{"id": 12, "message_id": 338401, "...": "..."}, "..."],
-  "earlier": ["…ещё без ответа, уже были в прошлой пачке…"]
+  "text": "Director: hi\ngot a minute?\nabout the report",
+  "items": [{"id": 12, "message_id": 338401}],
+  "earlier": []
 }}
 ```
 
 ### MCP
 
-`http://127.0.0.1:3077/mcp` (streamable HTTP, тот же `API_TOKEN`). Инструменты:
-`inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `file_get`, `task_estimate`, `task_result`, `propose_reply`, `drafts_list`, `mark_read`;
-`draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post` — только при `AGENT_APPROVALS=chat`;
-`send_message` — только при `AGENT_SEND_MODE=direct`.
+`http://127.0.0.1:3077/mcp` (streamable HTTP, same `API_TOKEN`). Tools: `inbox_list`, `inbox_done`, `chat_history`, `chats_list`, `tasks_list`, `task_get`, `file_get`, `task_estimate`, `task_result`, `propose_reply`, `drafts_list`, `mark_read`; `draft_send`, `draft_reject`, `task_deadline_set`, `task_result_post` only with `AGENT_APPROVALS=chat`; `task_take` only with `ORCA_BOT`; `send_message` only with `AGENT_SEND_MODE=direct`.
 
-Агентам, которые запускают MCP-серверы как команду, подойдёт `b24bridge mcp`: это stdio-прокси к
-`/mcp` запущенного моста. Токен он берёт из `API_TOKEN` или файла токена. Адрес моста — из
-`B24BRIDGE_URL`, а если её нет, из первой строки `~/.config/b24bridge/url`, иначе `http://127.0.0.1:3077`
-(этот файл читает и плагин для Orca):
+For agents that start MCP servers as a command, `b24bridge mcp` is a stdio proxy to `/mcp` of a running bridge. It takes the token from `API_TOKEN` or the token file, and the bridge address from `B24BRIDGE_URL`, else the first line of `API_URL_FILE` (default `~/.config/b24bridge/url`), else `http://` + `LISTEN_ADDR`, else `http://127.0.0.1:3077`.
 
 ```json
 { "mcpServers": { "bitrix24": { "command": "b24bridge", "args": ["mcp"] } } }
 ```
 
-- `chat_history` читает любой доступный вам диалог, не только из inbox: последние `limit`
-  сообщений (до 200), дальше назад — с `before_id` = `next_before_id`, пока `has_more`.
-  `dialog_id` можно передавать строкой или числом.
-- `chats_list` ищет, что почитать: недавние чаты и чаты ваших задач за 30 дней,
-  фильтр `query` по названию/имени, `unread_only`.
+### Reply confirmation
 
-### Подтверждение ответов
+`propose_reply` sends nothing to the recipient. By default the draft arrives in your chat with yourself with its number; you answer `ok 7` (also `yes 7`, `ok #7`, or the Russian `ок 7`, `да 7`) to send, `no 7` / `cancel 7` (or `нет 7`) to cancel, or `7: text` to send your own version. A repeated `ok` sends nothing. The draft message itself is written in Russian.
 
-`propose_reply` ничего не отправляет адресату: черновик приходит вам в чат «с собой»:
+**In the agent's chat (`AGENT_APPROVALS=chat`).** Drafts do not go to your chat with yourself. The agent shows the draft, the deadline from its estimate or the task result in its own chat (for example as a question card in Orca, also on a phone) and, on your choice, calls:
 
-```
-🤖 Черновик #7 → задача «Отчёт» (Коллега)
-На сообщение: «когда будет готово?»
-
-Завтра до 12:00 пришлю.
-
-Ответьте: «ок 7» — отправить, «нет 7» — отменить, «7: другой текст» — отправить с правкой.
-```
-
-Ответ «ок 7» (или «да 7», «ok #7») отправляет, «нет 7» отменяет, «7: текст» отправляет ваш вариант.
-Повторное «ок» ничего не шлёт. Не начинайте свои заметки в чате с собой с «N:», если черновик N ждёт ответа.
-
-#### Подтверждение в чате агента (`AGENT_APPROVALS=chat`)
-
-Черновики не приходят в чат «с собой». Агент показывает черновик, срок по оценке или итог задачи у себя
-в чате (например, карточкой вопроса в Orca, в том числе с телефона) и по вашему выбору вызывает:
-
-| Инструмент | Что делает |
+| Tool | What it does |
 |---|---|
-| `draft_send` | отправляет черновик ровно в том виде, в каком он сохранён; правку агент оформляет новым `propose_reply` |
-| `draft_reject` | отменяет черновик |
-| `task_deadline_set` | ставит срок из сохранённой оценки (`task_estimate`), только если срока нет и дата совпадает с показанной вам |
-| `task_result_post` | пишет сохранённый итог в «Результат» задачи; тот же текст второй раз не пишется |
+| `draft_send` | Sends the draft exactly as saved; an edit becomes a new `propose_reply` |
+| `draft_reject` | Cancels the draft |
+| `task_deadline_set` | Sets the deadline from the saved estimate, only if there is none and the date matches the one shown to you |
+| `task_result_post` | Writes the saved result to the task's "Result"; the same text is never written twice |
 
-Инструменты исполняют только то, что сохранено заранее, но мост не отличает ваш выбор от решения самого
-агента: агент может и сам создать черновик, и сам его отправить. Это не граница безопасности, а запись и
-рамки; правило «только по ответу владельца, никогда в запуске по событию» записано в описаниях инструментов.
-Команды «ок N» / «нет N» в чате «с собой» продолжают работать.
+These tools only carry out what was saved beforehand, but the bridge cannot tell your choice from the agent's own decision. This is a record and a frame, not a security boundary. The `ok N` / `no N` commands in your chat with yourself keep working.
 
-### Бот в Orca (`ORCA_BOT`)
+### Orca bot (`ORCA_BOT`)
 
-Задачу боту отдают вручную: кнопкой в панели Orca (`POST /task/{id}/bot`, `{"note":"…"}` по желанию) или
-сообщением в чате бота. Связь «задача → бот» мост записывает в обоих случаях (из чата — инструментом
-`task_take`, куда бот передаёт своё имя в Orca, `bot`; без него записывается `ORCA_BOT`) и отдаёт в `GET /bot` вместе с именем бота; об изменении шлёт событие `task.bot`.
+You hand a task to the bot yourself: with a button in the Orca panel (`POST /task/{id}/bot`, optional `{"note":"…"}`) or by writing in the bot's chat, where the bot records it with `task_take`. The bridge stores the task-to-bot link, returns it from `GET /bot` and sends a `task.bot` event when it changes.
 
-Мост сам будит бота Orca на том же компьютере: `orca orchestration send --to bot:<ORCA_BOT> --type handoff`.
-Orca принимает отправку только от имени терминала, поэтому мост держит в Orca свой терминал `b24bridge`
-(создаёт, если его нет) в первом рабочем пространстве Orca или в `ORCA_WORKSPACE` (например `path:/…`). Не закрывайте
-его без нужды: закрытый мост создаст заново.
+The bridge wakes the bot with `orca orchestration send --to bot:<ORCA_BOT> --type handoff`. Orca accepts this only from a terminal, so the bridge keeps its own Orca terminal named `b24bridge` (it creates one if missing) in the first Orca workspace or in `ORCA_WORKSPACE`.
 
-С `ORCA_BOT_EVENTS=true` мост шлёт боту события сам:
+With `ORCA_BOT_EVENTS=true` the bridge sends events to the bot itself:
 
-| Что | Куда |
+| What | Where |
 |---|---|
-| `task.created` | новый чат бота «Б24 #<id>: Новая задача…» |
-| `task.updated` со сменой стадии (`stage_from`, стадия, чек-листы) | тот же чат задачи |
-| `inbox.batch` из чата задачи | тот же чат задачи |
-| `inbox.batch` из лички или группы | чат «Б24 диалог <dialog_id>» |
+| `task.created` | A new bot chat for the task |
+| `task.updated` with a stage change (`stage_from`, stage, checklists) | The same task chat |
+| `inbox.batch` from a task chat | The same task chat |
+| `inbox.batch` from a direct or group chat | A chat for that dialog |
 
-Чат задачи мост находит по названию (`orca bot chats`): Orca называет чат по теме первого сообщения.
-Закрытый чат больше не используется — следующее событие откроет новый. Остальные события задач
-(срок, описание, закрытие, отдельные комментарии) боту не шлются. Отправка идёт в фоне, по одной,
-с повторами при ошибке (через 10 с, 1, 5 и 15 минут); если `orca` не ответил вовремя, повтора нет, чтобы не прислать дважды.
+The bridge finds the task chat by its title. A closed chat is not reused; the next event opens a new one. Other task events are not sent to the bot. Sending runs in the background, one at a time, with retries on error (after 10 s, 1, 5 and 15 minutes); if `orca` does not answer in time there is no retry, to avoid sending twice.
 
-### Запуск агента (Claude Code)
+### Running an agent (Claude Code)
 
-В `agent/` — промпт, конфиг MCP и скрипт одного прохода:
+`agent/` contains a prompt, an MCP config and a one-pass script:
 
 ```bash
-./agent/run.sh
+B24_API_TOKEN=<token> ./agent/run.sh
 ```
 
-Скрипт вызывает `claude -p` с `--mcp-config agent/mcp.json` и разрешает только инструменты inbox,
-истории, задач и черновиков. Запускайте по расписанию (cron/launchd, например раз в 10 минут)
-или по вебхуку `inbox.batch`. Тексты переписки при этом уходят в Claude API.
+It runs `claude -p` with `agent/mcp.json` and allows only the inbox, history, `task_get` and draft tools. Run it on a schedule (cron/launchd) or from the `inbox.batch` webhook. Message texts are sent to the Claude API.
 
 ## HTTP API
 
-| Метод | Путь | Что делает |
+| Method | Path | What it does |
 |---|---|---|
-| GET | `/healthz` | портал, user_id, состояние сессии, подключён ли push |
-| POST | `/session/cookies` | новый заголовок Cookie (текстом или `{"cookie":"…"}`) после ручного входа |
-| POST | `/send/message` | `{"dialog_id":"88","message":"текст"}` → `{"message_id":…}`; группа — `"chat123"` |
-| POST | `/message/{id}/update` | `{"message":"новый текст"}` |
-| POST | `/message/{id}/delete` | удалить |
-| GET | `/chats?limit=50` | список чатов (`im.recent.list`) |
-| GET | `/chat/{dialog}/messages?limit=50&last_id=` | история |
-| POST | `/chat/{dialog}/read` | отметить прочитанным |
-| GET | `/chat/{dialog}/read-status?message_id=` | прочитали ли собеседники (`read`, `read_by`, `pending`) |
-| GET | `/inbox?status=new\|done\|all&limit=` | элементы inbox |
+| GET | `/healthz` | Portal, user id, session state, push connection |
+| POST | `/session/cookies` | New `Cookie` header (plain text or `{"cookie":"…"}`) after a manual sign-in |
+| POST | `/send/message` | `{"dialog_id":"88","message":"text"}` → `{"message_id":…}`; a group is `"chat123"` |
+| POST | `/message/{id}/update` | `{"message":"new text"}` |
+| POST | `/message/{id}/delete` | Delete |
+| GET | `/chats?limit=50` | Recent chats |
+| GET | `/chat/{dialog}/messages?limit=50&last_id=` | History |
+| POST | `/chat/{dialog}/read` | Mark as read |
+| GET | `/chat/{dialog}/read-status?message_id=` | Whether the others have read it |
+| GET | `/inbox?status=new\|done\|all&limit=` | Inbox items |
 | POST | `/inbox/done` | `{"ids":[1,2]}` |
-| GET | `/bot` | имя бота (`ORCA_BOT`) и какие задачи у него |
-| POST | `/task/{id}/bot` | отдать задачу боту |
-| GET / POST | `/drafts` | список / `{"dialog_id","text","inbox_id"}` — черновик на подтверждение |
-| GET | `/tasks?roles=&status=active\|all&since=&limit=` | ваши задачи с описанием, сроком, людьми и ссылкой; по умолчанию активные, где вы ответственный или соисполнитель, не больше 200; `roles` — `responsible,accomplice,auditor,creator` |
-| GET | `/task/{id}` | одна задача; `description` — текст без BB-кодов; `checklists` — чек-листы деревом (`title`, `done`, `important`, `items`; верхний уровень — названия списков), а если прочитать их не удалось — `checklist_error`; `files` — вложения задачи (`from: "task"`) и файлы её чата (`from: "chat"`) с `id` для `GET /file/{id}`, при ошибке — `files_error`; 404, если задачи нет или она не видна вам |
-| GET | `/file/{id}` | скачать файл задачи или чата по `id` из `files` (или из `FILE_ID` сообщения); до 200 МБ, 404, если файла нет или он вам не виден |
-| GET | `/events?types=task.*,session.*` | поток Server-Sent Events: `task.*`, `session.logged_out`, `session.restored` |
-| GET / POST | `/task/{id}/deadline` | `?hours=12` показывает расчётный срок; `{"hours":12,"deadline":"…"}` ставит его, если срока ещё нет и дата та же |
-| GET / POST | `/task/{id}/result` | итог по задаче: что сделал агент (`task_result`) или ваш текст `{"text":"…"}`; показывается в карточке в Orca |
-| GET / POST | `/task/{id}/results` | «Результат» самой задачи в Битриксе: список и запись (текст уходит комментарием задачи, который отмечается результатом; без текста берётся сохранённый; повторно тот же текст не пишется) |
-| GET | `/task/{id}/estimate` | оценка, предложенная агентом и ждущая вас |
-| — | `/mcp` | MCP для агентов |
+| GET | `/bot` | The bot name (`ORCA_BOT`) and which tasks it has |
+| POST | `/task/{id}/bot` | Hand a task to the bot |
+| GET / POST | `/drafts` | List / create a draft for confirmation |
+| GET | `/tasks?roles=&status=active\|all&since=&limit=` | Your tasks; by default active ones where you are responsible or an accomplice |
+| GET | `/task/{id}` | One task, with plain-text description, checklists as a tree and `files` (task attachments and files from its chat) |
+| GET | `/file/{id}` | Download a task or chat file by its `id`, up to 200 MB |
+| GET | `/events?types=task.*,session.*` | Server-Sent Events stream |
+| GET / POST | `/task/{id}/deadline` | Preview / set a deadline from an estimate in hours; an existing deadline is never replaced |
+| GET / POST | `/task/{id}/result` | The agent's summary of the work, or your own text |
+| GET / POST | `/task/{id}/results` | The task's own "Result" in Bitrix24 |
+| GET | `/task/{id}/estimate` | The agent's estimate waiting for you |
+| — | `/mcp` | MCP for agents |
 
-### Взять задачу в работу
+### Working on a task
 
-- **Стадия.** Мост её не меняет: что значит каждая стадия и куда двигать задачу, решают боты по своим
-  SOUL.md. Мост только называет стадию в задаче и сообщает боту о её смене.
-- **Крайний срок** по оценке в человеко-часах: 8 часов — рабочий день, с округлением вверх, отсчёт со
-  следующего рабочего дня, суббота и воскресенье пропускаются, праздники не учитываются. Уже стоящий
-  срок никогда не заменяется.
-- **Результат.** `task_result` сохраняет итог работы (он виден в карточке в Orca и редактируется там) и
-  ничего не пишет в Битрикс24. Писать в чат задачи сам агент не может: ответы людям идут только через
-  `propose_reply` с подтверждением.
-- **Агент только предлагает.** `task_estimate` сохраняет оценку и шлёт событие `task.estimate`; срок
-  ставит пользователь (кнопкой в панели Orca, `POST /task/{id}/deadline`). MCP-инструмент, который
-  пишет срок, есть только при `AGENT_APPROVALS=chat` (`task_deadline_set`, по вашему ответу в чате агента). Это защита от случайной или подсказанной чужим текстом записи, а не граница
-  безопасности: агент с полным доступом к компьютеру может прочитать токен API.
-- Свои изменения срока мост не возвращает вам событиями.
+- **Stage.** The bridge does not change it: what each stage means and where to move the task is decided by the bots. The bridge only reports the stage and tells the bot when it changes.
+- **Deadline** from an estimate in person-hours: 8 hours is one working day, rounded up, counted from the next working day, weekends skipped, holidays not taken into account. An existing deadline is never replaced.
+- **Result.** `task_result` saves the summary of the work (shown and editable in the Orca card) and writes nothing to Bitrix24. The agent cannot write to the task chat itself: replies to people go only through `propose_reply` with confirmation.
+- **The agent only proposes.** `task_estimate` saves an estimate and sends a `task.estimate` event; the user sets the deadline (a button in the Orca panel, `POST /task/{id}/deadline`). An MCP tool that writes the deadline exists only with `AGENT_APPROVALS=chat` (`task_deadline_set`, on your answer in the agent's chat). This guards against an accidental or injected write; it is not a security boundary.
 
-### События задач
+### Task events
 
-Сервис следит за задачами, где вы ответственный или соисполнитель, и шлёт в `/events`
-(и на вебхук, если событие есть в `WEBHOOK_EVENTS`):
+For tasks where you are responsible or an accomplice, `/events` (and webhooks, if listed in `WEBHOOK_EVENTS`) carry `task.created`, `task.updated` (with the changed `fields`; on a stage change also `stage_from`, the new stage and the checklists), `task.closed` and `task.comment`. Sources: messenger push for task chats, plus polling `tasks.task.list` by `ACTIVITY_DATE` every `TASKS_POLL`. Events have an increasing `id`; on a gap, re-read `/tasks`.
 
-| Событие | Когда |
-|---|---|
-| `task.created` | появилась активная задача (вам поручили, добавили соисполнителем) |
-| `task.updated` | изменились статус, стадия, срок, название, ответственный, соисполнители, приоритет или описание; список — в `fields`. При смене стадии в `stage_from` — откуда, в `task.stage` — куда, а в `task.checklists` — чек-листы (что вернули на доработку). `fields: ["activity"]` — в задаче что-то произошло (обычно комментарий), а push об этом не сообщил, например пока был отключён |
-| `task.closed` | задача ушла из активных: завершена, отклонена или отложена (смотрите `status`) |
-| `task.comment` | кто-то написал в чате задачи; текст — в `comment` |
+## Always-on machine (Tailscale)
 
-Два источника: сообщения в чатах задач (push мессенджера, сразу, с паузой 3 с на пачку)
-и опрос `tasks.task.list` по `ACTIVITY_DATE` раз в `TASKS_POLL`, который ловит остальное.
-Задача в API, MCP и событиях одна и та же: поля в snake_case (`responsible_id`, `chat_id`, `activity_date`, `my_role`, `status`, `url`), имена людей рядом с id, `description` — текст без BB-кодов. У событий в потоке растущий
-`id`: если клиент видит пропуск, ему стоит перечитать `/tasks`.
-
-## Мост на постоянно включённом компьютере (Tailscale)
-
-Мост можно держать на Mac mini, а пользоваться им с другого компьютера из той же сети Tailscale.
-Мост слушает только адрес Tailscale (не локальную сеть), трафик между устройствами шифруется
-Tailscale, а запросы без токена отклоняются. Но любое устройство вашей сети Tailscale достучится до
-порта, поэтому токен обязателен и должен лежать с правами `600`.
-
-**На Mac mini** (нужны Git, Go и Tailscale):
+The bridge can run on an always-on Mac and be used from another computer on the same Tailscale network.
 
 ```bash
 git clone https://github.com/incorwild/b24bridge.git ~/b24bridge && cd ~/b24bridge && go install ./cmd/b24bridge
-```
-
-Токен и Cookie положите на Mac mini (способ — в README плагина), затем:
-
-```bash
 ~/b24bridge/deploy/macos/install.sh --portal https://example.bitrix24.ru
 ```
 
-Скрипт создаёт агент launchd `com.b24bridge`: мост стартует при входе в систему, перезапускается после
-сбоя, слушает `<адрес Tailscale>:3077` и пускает запросы только с именем этой машины в сети Tailscale.
-Лог — `~/b24bridge-data/bridge.log`. Показать агент, ничего не меняя: `--print`; убрать: `--uninstall`.
-Мост должен работать только на одном компьютере для одной учётной записи.
+The script installs the launchd agent `com.b24bridge`: it starts at login, restarts after a crash, listens on `<Tailscale address>:3077` and accepts only this machine's Tailscale name as `Host`. It expects the token in `~/.config/b24bridge/token` and the cookie in `~/b24bridge-data/cookies.txt`; the log is `~/b24bridge-data/bridge.log`. `--print` shows the agent without changes, `--uninstall` removes it. Run only one bridge per account.
 
-**На компьютере, где работает Orca**, один раз укажите адрес — его читают и плагин, и `b24bridge mcp`:
+On the other computer, set the address once:
 
 ```bash
-mkdir -p ~/.config/b24bridge && echo 'http://mac-mini.<сеть>.ts.net:3077' > ~/.config/b24bridge/url
+mkdir -p ~/.config/b24bridge && echo 'http://mac-mini.<tailnet>.ts.net:3077' > ~/.config/b24bridge/url
 ```
 
-## Устройство
+## Project layout
 
 ```
-cmd/b24bridge        конфиг из env, сборка компонентов
-internal/bitrix      client.go  — cookie-jar, sessid, /rest/, ретрай при протухшем sessid, ~2 rps
-                     pull.go    — pull.config.get → WebSocket, переподключение, обновление каналов (~12 ч), дедуп
-                     events.go  — разбор #!NGINXNMS!#…#!NGINXNME!#, нормализация команд im
-                     methods.go — send/update/delete/history/read/read-status
-internal/webhook     очередь, HMAC, ретраи
+cmd/b24bridge        config from env, wiring, `b24bridge mcp` proxy
+internal/bitrix      REST client (cookies, sessid, retries, ~2 rps), Push&Pull WebSocket, event parsing, tasks, files
+internal/inbox       classification, batching, SQLite store
+internal/tasks       task view, watcher, checklists, deadline calendar
+internal/mcpserver   MCP tools
+internal/orcabot     hand-off to a bot in Orca
+internal/webhook     queue, HMAC / bearer, retries
 internal/api         HTTP API
+deploy/macos         launchd installer
+deploy/bots          b24diff.py: renders a branch diff as one HTML page for reading on a phone
+agent/               prompt and script for Claude Code
 ```
 
-## Что дальше
+## Tests
 
-- Проверить вживую удаление сообщения (`messageDelete`) и поправить поля.
-- Файлы: `im.disk.folder.get` → загрузка → `im.disk.file.commit`.
-- Несколько аккаунтов.
-- Поддержка push-сервера v5 (JSON-RPC), если портал на него переедет.
+```bash
+go test ./...
+```
 
-## Безопасность
+## Security
 
-- API слушает `127.0.0.1` и требует `API_TOKEN`; без него сервис не запустится.
-- Все `POST` — только с `Content-Type: application/json`, заголовок `Host` — только localhost
-  или `API_ALLOWED_HOSTS`. Это закрывает запросы со сторонних сайтов в вашем браузере
-  (CSRF на localhost и DNS rebinding).
-- `cookies.txt` и `inbox.db` создаются с правами `600`: в базе — полные тексты переписок.
-- Черновик, отправка которого прервалась падением, при старте сверяется с диалогом и помечается
-  `sent` или `failed` (с уведомлением в чат с собой); повторно сам не отправляется.
+- The API listens on `127.0.0.1` by default and refuses to start without `API_TOKEN`.
+- `POST` requests require `Content-Type: application/json`, and the `Host` header must be localhost or listed in `API_ALLOWED_HOSTS`, which blocks CSRF to localhost and DNS rebinding.
+- `cookies.txt` and `inbox.db` are created with permissions `600`; the database holds full message texts.
+- A draft whose sending was interrupted by a crash is checked against the dialog on start and marked `sent` or `failed`; it is never resent automatically.
 
-## Лицензия
+## Roadmap
 
-[MIT](LICENSE). Проект не связан с Bitrix24 и не поддерживается им.
+- Verify message deletion against a live portal.
+- Files.
+- Several accounts.
+- Push server v5 (JSON-RPC) support.
+
+## License
+
+[MIT](LICENSE). Not affiliated with or supported by Bitrix24.
